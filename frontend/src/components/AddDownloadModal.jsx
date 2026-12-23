@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Minus, Link as LinkIcon, FileText, Film, Loader, Folder, Play, Clock, HardDrive, Home, Video, Music, Cpu, Archive } from 'lucide-react';
-import { useT } from '../i18n';
+import { X, Minus, Link as LinkIcon, FileText, Film, Loader, Folder, Play, Clock, HardDrive, Home, Video, Music, Cpu, Archive, Globe } from 'lucide-react';
+import { useT, queueLabel } from '../i18n';
 import { selectFolder, minimizeWindow, resizeWindow } from '../native';
 
 const VIDEO_SITE_RE = /(^|\.)(youtube\.com|youtu\.be|vimeo\.com|dailymotion\.com|twitch\.tv|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|twitter\.com|x\.com|reddit\.com|soundcloud\.com|bilibili\.com|ok\.ru|vk\.com)$/i;
@@ -88,7 +88,7 @@ function ensureMediaExt(name, ext = '.mp4') {
   return trimmed + ext;
 }
 
-export default function AddDownloadModal({ isOpen, onClose, onAddDownload, onAddBatch, settings, queues = [], initialUrl = '', initialQuality = '', initialReferer = '', initialIsVideo = false, initialFilename = '', isStandalone = false }) {
+export default function AddDownloadModal({ isOpen, onClose, onAddDownload, onAddBatch, settings, queues = [], initialUrl = '', initialQuality = '', initialReferer = '', initialIsVideo = false, initialFilename = '', canSendToBrowser = false, isStandalone = false }) {
   const { t } = useT();
   const boxRef = useRef(null); // standalone: içerik yüksekliğini ölçüp pencereyi ona göre boyutlandır
   const submittingRef = useRef(false); // gönderim sürüyor — pencere kapanmadan ikinci tıklamayı engelle
@@ -342,17 +342,28 @@ export default function AddDownloadModal({ isOpen, onClose, onAddDownload, onAdd
     }
   };
 
+  // Yakalanan dosyayı tarayıcıya geri ver; karar eklentiye ulaşmadıysa pencere açık kalır.
+  const [sendingToBrowser, setSendingToBrowser] = useState(false);
+  const handleSendToBrowser = async () => {
+    setSendingToBrowser(true);
+    try {
+      const res = await fetch('/api/download/send-to-browser', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: initialUrl })
+      });
+      const data = await res.json();
+      if (data.delivered) { onClose(); return; }
+      alert(t('browser_dl_failed'));
+    } catch (err) {
+      alert(err.message);
+    }
+    setSendingToBrowser(false);
+  };
+
   const handleBrowseFolder = async () => {
     try {
-      // Yerel Electron klasör kutusu (tüm pencerelerde çalışır); köprü yoksa
-      // backend'in PowerShell yedeğine düşülür.
-      let selected = await selectFolder();
-
-      if (!selected) {
-        const res = await fetch('/api/select-folder', { method: 'POST' });
-        const data = await res.json();
-        if (data && data.folderPath) selected = data.folderPath;
-      }
+      const selected = await selectFolder();
 
       if (selected) {
         setSaveDir(selected);
@@ -619,7 +630,7 @@ export default function AddDownloadModal({ isOpen, onClose, onAddDownload, onAdd
                     >
                       {queues.map((q) => (
                         <option key={q.id} value={q.id}>
-                          {q.name}
+                          {queueLabel(t, q)}
                         </option>
                       ))}
                     </select>
@@ -650,7 +661,7 @@ export default function AddDownloadModal({ isOpen, onClose, onAddDownload, onAdd
                   >
                     {queues.map((q) => (
                       <option key={q.id} value={q.id}>
-                        {q.name}
+                        {queueLabel(t, q)}
                       </option>
                     ))}
                   </select>
@@ -662,9 +673,16 @@ export default function AddDownloadModal({ isOpen, onClose, onAddDownload, onAdd
 
         {/* Action Buttons */}
         <div className="modal-footer" style={{ justifyContent: 'space-between', flexShrink: 0, flexWrap: 'wrap', gap: '8px' }}>
-          <button type="button" className="btn btn-secondary" onClick={onClose}>{t('btn_cancel')}</button>
-
           <div style={{ display: 'flex', gap: '10px' }}>
+            <button type="button" className="btn btn-secondary" onClick={onClose}>{t('btn_cancel')}</button>
+            {canSendToBrowser && (
+              <button type="button" className="btn btn-secondary" onClick={handleSendToBrowser} disabled={sendingToBrowser}>
+                {sendingToBrowser ? <Loader size={16} className="dn-spin" /> : <Globe size={16} />} {t('btn_browser_dl')}
+              </button>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', gap: '10px', marginInlineStart: 'auto' }}>
             <button
               type="button"
               className="btn btn-secondary btn-warn-outline"

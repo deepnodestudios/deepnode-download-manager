@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Clock, X, Power, Moon, LogOut, CheckCircle2, Calendar, Play, Pause, AlertTriangle } from 'lucide-react';
-import { useT } from '../i18n';
+import { useT, queueLabel } from '../i18n';
 
 export default function SchedulerModal({ isOpen, onClose, settings, onSaveSettings, queues = [], onUpdateQueue }) {
   const { t } = useT();
@@ -119,7 +119,7 @@ export default function SchedulerModal({ isOpen, onClose, settings, onSaveSettin
                         style={{ padding: '6px 14px', fontSize: '13px', whiteSpace: 'nowrap' }}
                         onClick={() => setSelectedQueueId(q.id)}
                       >
-                        {q.name}
+                        {queueLabel(t, q)}
                       </button>
                     );
                   })}

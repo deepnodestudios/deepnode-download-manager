@@ -322,6 +322,8 @@ class StorageService {
       // İndirme davranışı
       useCategoryFolders: true,     // false ise tüm dosyalar doğrudan kök klasöre iner
       autoStartDownloads: true,     // eklenince hemen başlat (kapalıysa kuyrukta bekler)
+      autoResume: true,             // kesilen indirmeler kendiliğinden devam etsin (bkz. QueueManager)
+      preventSleep: true,           // indirme sürerken bilgisayar uykuya geçmesin
       duplicateAction: 'rename',    // 'rename' | 'overwrite'
       maxRetries: 5,                // bağlantı koparsa yeniden deneme sayısı
       connectionTimeoutSec: 30,     // yanıt yoksa zaman aşımı

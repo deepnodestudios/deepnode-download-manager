@@ -24,6 +24,9 @@ contextBridge.exposeInMainWorld('ddmNative', {
   minimizeWindow: () => ipcRenderer.send('minimize-add-window'),
   resizeWindow: (height) => ipcRenderer.send('resize-add-window', height),
 
+  // Panoya yaz (pano izleyicisi bunu yeni link saymaz)
+  copyText: (text) => ipcRenderer.send('copy-text', text),
+
   // Ana pencereyi öne getir
   bringToFront: () => ipcRenderer.send('bring-to-front'),
 

@@ -355,12 +355,13 @@ async function sessionHeaders(url, referrer) {
 }
 
 // Returns 'accepted' | 'prompted' | 'ignored' (file-type filter) | 'failed' (app unreachable)
-async function sendToApp(url, filename, referrer, explicit, verified) {
+// returnable: kullanıcı isterse dosya tarayıcıya geri verilebilir (otomatik yakalama)
+async function sendToApp(url, filename, referrer, { explicit = false, verified = false, returnable = false } = {}) {
   // Çerezleri toplamadan ÖNCE uygulamanın kimliğini doğrula: portu ele geçiren
   // yabancı bir servise oturum çerezlerinin gönderilmesini engeller.
   if (!(verified && resolvedPort) && !(await probeApp())) return 'failed';
   const headers = await sessionHeaders(url, referrer);
-  const data = await postJson('/api/download/add', { url, filename, headers, explicit: !!explicit });
+  const data = await postJson('/api/download/add', { url, filename, headers, explicit, returnable });
   if (!data) return 'failed';
   if (data.status === 'ignored') return 'ignored';
   if (data.status === 'prompted') return 'prompted';
@@ -418,7 +419,7 @@ async function doDownload(url, referrer) {
   }
   // Explicit user action (context menu / button / grabber): skip the automatic
   // file-type filter — the user asked for this exact file.
-  const result = await sendToApp(url, guessName(url), referrer, true);
+  const result = await sendToApp(url, guessName(url), referrer, { explicit: true });
   if (result === 'failed') wakeApp(url);
 }
 
@@ -655,11 +656,11 @@ async function resolveItemFilename(item) {
   return name;
 }
 
-// ---- DDM onayı sonrası tarayıcı kopyasını iptal etme ----
-// Onay penceresi açıkken tarayıcı indirmesi de sürüyordu; kullanıcı DDM'de
-// indirmeyi onaylayınca aynı dosya iki kez kalıyordu. Karar backend'den yoklanır.
-// MV3 servis çalışanı uyuyabildiği için bekleyen kayıtlar storage.session'da
-// tutulur ve dakikalık alarm ile kaldığı yerden yoklanır.
+// ---- Yakalama sonrası DDM kararını bekleme ----
+// DDM indirmeyi alınca tarayıcı kopyası hemen iptal edilir. Kullanıcı onay
+// penceresinde "Tarayıcıyla indir" derse ya da uygulama kapanırsa dosya tarayıcıda
+// yeniden başlatılır. Bekleyenler storage.session'da tutulur: servis çalışanı
+// uyursa dakikalık alarm kaldığı yerden sürdürür.
 const CAPTURE_PENDING_KEY = 'pendingCaptures';
 const CAPTURE_POLL_TTL = 16 * 60 * 1000;
 
@@ -696,62 +697,107 @@ function cancelBrowserDownload(itemId, onCancelled) {
   }
 }
 
-async function readPendingCaptures() {
-  try {
+// Bekleyen listesini sırayla günceller (eşzamanlı yakalamalar birbirini ezmesin)
+let pendingLock = Promise.resolve();
+function updatePendingCaptures(change) {
+  const run = pendingLock.then(async () => {
     const data = await extApi.storage.session.get(CAPTURE_PENDING_KEY);
-    return (data && data[CAPTURE_PENDING_KEY]) || {};
-  } catch (e) { return {}; }
+    const map = (data && data[CAPTURE_PENDING_KEY]) || {};
+    change(map);
+    await extApi.storage.session.set({ [CAPTURE_PENDING_KEY]: map });
+    return map;
+  });
+  pendingLock = run.catch(() => {});
+  return run;
 }
 
-async function writePendingCaptures(map) {
-  try { await extApi.storage.session.set({ [CAPTURE_PENDING_KEY]: map }); } catch (e) { /* ignore */ }
-}
-
-async function clearPendingCapture(url) {
-  const map = await readPendingCaptures();
-  if (!map[url]) return;
-  delete map[url];
-  await writePendingCaptures(map);
-}
-
-async function fetchCaptureDecision(url) {
+// Tüm bekleyenler için TEK uzun istek. Dönüş: { url: karar } | 'aborted' | 'unsupported' | null (ulaşılamadı)
+let decisionAbort = null;
+async function fetchCaptureDecisions(urls) {
+  const ctrl = new AbortController();
+  decisionAbort = ctrl;
+  const timer = setTimeout(() => ctrl.abort(), 26000);
   try {
-    // Sunucu bu başlığı ister: web sayfaları <img>/basit fetch ile tek kullanımlık
-    // kararı tüketemez (özel başlık CORS preflight gerektirir).
-    const res = await fetchApp(
-      `/api/capture/decision?url=${encodeURIComponent(url)}`,
-      { headers: { 'X-DDM-Capture': '1' } },
-      1500
-    );
-    if (!res.ok) return 'error';
-    const data = await res.json().catch(() => null);
-    return data && typeof data.status === 'string' ? data.status : 'error';
-  } catch (e) { return 'error'; }
+    const host = resolvedHost || '127.0.0.1';
+    const port = resolvedPort || cfg.port || 5000;
+    const res = await fetch(`http://${host}:${port}/api/capture/decisions`, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', 'X-DDM-Capture': '1' },
+      body: JSON.stringify({ urls, wait: 20 }),
+      signal: ctrl.signal
+    });
+    if (res.status === 404) return 'unsupported'; // uygulama eski sürüm
+    if (!res.ok) return null;
+    const data = await res.json();
+    return (data && data.decisions) || null;
+  } catch (e) {
+    return ctrl.signal.aborted ? 'aborted' : null;
+  } finally {
+    clearTimeout(timer);
+    if (decisionAbort === ctrl) decisionAbort = null;
+  }
 }
 
-// NOT: Yeni yakalamalar tarayıcı indirmesini anında iptal eder (handleDownloadItem);
-// aşağıdaki yoklama yalnız eski sürümden kalan bekleyen kayıtları tamamlar.
-async function pollPendingCaptures() {
-  const map = await readPendingCaptures();
-  const now = Date.now();
-  let changed = false;
-  for (const [url, info] of Object.entries(map)) {
-    if (!info || !info.deadline || info.deadline < now) { delete map[url]; changed = true; continue; }
-    if (!resolvedPort && !(await probeApp())) return; // uygulama yok — sonraki tura bırak
-    const status = await fetchCaptureDecision(url);
-    if (status === 'error' || status === 'pending') continue;
-    delete map[url];
-    changed = true;
-    if (status === 'confirmed') cancelBrowserDownload(info.downloadId);
+async function runCaptureWatch() {
+  let failures = 0;
+  for (;;) {
+    const now = Date.now();
+    const map = await updatePendingCaptures((m) => {
+      for (const [url, info] of Object.entries(m)) if (!info || !(info.deadline > now)) delete m[url];
+    });
+    const urls = Object.keys(map);
+    if (urls.length === 0) return;
+
+    const decisions = await fetchCaptureDecisions(urls);
+    if (decisions === 'aborted') continue; // yeni yakalama eklendi: listeyi yenile
+    let finished = [];
+    if (decisions === 'unsupported') {
+      finished = urls;
+    } else if (decisions === null) {
+      failures++;
+      if (failures >= 3 && !(await probeApp())) {
+        // Uygulama kapandı: onaylanmamış dosyalar DDM'de inmeyecek, kaybolmasın
+        urls.forEach(restartInBrowser);
+        finished = urls;
+      }
+    } else {
+      failures = 0;
+      finished = Object.keys(decisions);
+      finished.filter((u) => decisions[u] === 'browser').forEach(restartInBrowser);
+    }
+    if (finished.length > 0) {
+      await updatePendingCaptures((m) => { finished.forEach((u) => delete m[u]); });
+    } else if (Date.now() - now < 1000) {
+      await new Promise((r) => setTimeout(r, 1500)); // sunucu beklemeden döndüyse boş yere dönme
+    }
   }
-  if (changed) await writePendingCaptures(map);
+}
+
+let captureWatch = null;
+let captureWatchAgain = false;
+function watchCaptures() {
+  if (captureWatch) {
+    captureWatchAgain = true;
+    if (decisionAbort) decisionAbort.abort();
+    return;
+  }
+  captureWatch = runCaptureWatch().catch(() => {}).then(() => {
+    captureWatch = null;
+    if (captureWatchAgain) { captureWatchAgain = false; watchCaptures(); }
+  });
+}
+
+function trackCapture(url) {
+  updatePendingCaptures((m) => { m[url] = { deadline: Date.now() + CAPTURE_POLL_TTL }; })
+    .then(watchCaptures, () => { /* storage yoksa yalnız "Tarayıcıyla indir" çalışmaz */ });
 }
 
 chrome.alarms.create('dn-capture-decisions', { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === 'dn-capture-decisions') pollPendingCaptures().catch(() => {});
+  if (alarm.name === 'dn-capture-decisions' && !captureWatch) watchCaptures();
 });
-pollPendingCaptures().catch(() => {});
+watchCaptures();
 
 // ---- Capture browser-initiated downloads ----
 // Otomatik yakalama, sayfa tarafından tetiklenen gizli indirmelerle yerel ağa
@@ -837,7 +883,10 @@ async function handleDownloadItem(item, suggest) {
   } catch (e) { }
 
   // Eklentinin kendisi geri başlattığı indirme (DDM alamadı): tekrar yakalama.
-  if (takeBrowserRetry(url)) { if (suggest) suggest(); return; }
+  if ((item.byExtensionId && item.byExtensionId === chrome.runtime.id) || takeBrowserRetry(url)) {
+    if (suggest) suggest();
+    return;
+  }
 
   // IDM davranışı: DDM indirmeyi alacaksa tarayıcı indirmesi ANINDA iptal edilir
   // ve listeden silinir; tarayıcıda ikinci bir indirme hiç görünmez. Eskiden
@@ -874,9 +923,10 @@ async function handleDownloadItem(item, suggest) {
     // içerik türü yoklamasına bağlı — önce sor, alırsa iptal et.
     if (local === 'capture') dropBrowserCopy();
 
-    const result = await sendToApp(url, name, item.referrer, false, true);
+    const result = await sendToApp(url, name, item.referrer, { verified: true, returnable: true });
     if (result === 'accepted' || result === 'prompted') {
       dropBrowserCopy();
+      trackCapture(url);
       notify(DN_I18N.t('notif_captured'), name || url);
     } else if (browserCancelled) {
       // DDM alamadı ama tarayıcı kopyası iptal edildi: dosya kaybolmasın,
@@ -1043,7 +1093,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       for (const u of many) {
         // Eklenti origin'inden gelen eklemelerde sunucu DAİMA onay penceresi açar
         // ('prompted'); yalnız 'accepted' sayıldığı için bildirim hep "0 eklendi" diyordu.
-        const r = await sendToApp(u, guessName(u), null, true);
+        const r = await sendToApp(u, guessName(u), null, { explicit: true });
         if (r === 'accepted' || r === 'prompted') n++;
       }
       notify('Grabber', DN_I18N.t('notif_grabber_added', { n }));

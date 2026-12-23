@@ -36,7 +36,7 @@ function appVersion() {
   return appVersionCache;
 }
 
-initSentry({ processName: 'backend', appVersion: appVersion() || '1.6.8', anonymousId: storageService.getAnonymousId() });
+initSentry({ processName: 'backend', appVersion: appVersion() || '1.7.0', anonymousId: storageService.getAnonymousId() });
 
 process.on('unhandledRejection', (reason, promise) => {
   console.error('[Process] Unhandled Rejection at:', promise, 'reason:', reason);
@@ -125,15 +125,17 @@ function hasUsableExt(filename, url) {
 const preflights = new Map(); // url -> { id, promise }
 const PREFLIGHT_TTL = 15 * 60 * 1000; // onaylanmadan unutulan pencereler için emniyet
 
-// Eklenti, yakaladığı tarayıcı indirmesini DDM onayından SONRA iptal eder; aksi
-// halde aynı dosya hem tarayıcıda hem DDM'de iniyor ve çift dosya kalıyordu.
-// Eklenti bu haritayı kısa aralıklarla yoklar (tek kullanımlık kayıt).
-const captureDecisions = new Map(); // url -> { status: 'confirmed'|'cancelled', at }
+// Eklenti, yakaladığı tarayıcı indirmesini hemen iptal eder ve kullanıcının onay
+// penceresindeki kararını buradan öğrenir: 'browser' ise dosyayı tarayıcıda yeniden
+// başlatır. Kayıt tek kullanımlıktır.
+const captureDecisions = new Map(); // url -> { status: 'confirmed'|'cancelled'|'browser', at }
+const captureWaiters = new Set(); // karar bekleyen eklenti istekleri: { urls, wake }
 const CAPTURE_DECISION_TTL = PREFLIGHT_TTL;
 
 function markCaptureDecision(url, status) {
   if (!url) return;
   captureDecisions.set(url, { status, at: Date.now() });
+  for (const waiter of [...captureWaiters]) if (waiter.urls.has(url)) waiter.wake();
   if (captureDecisions.size > 200) {
     const cutoff = Date.now() - CAPTURE_DECISION_TTL;
     for (const [key, value] of captureDecisions) {
@@ -378,6 +380,18 @@ const wsHeartbeat = setInterval(() => {
 }, 30000);
 wsHeartbeat.unref();
 
+// "Tüm indirmeler bitti" yalnız en az biri tamamlandıysa duyurulur: tek başına
+// eklenip hemen hata veren bir link bilgisayarı kapatmamalı.
+let completedSinceIdle = false;
+function announceIfAllDone() {
+  const busy = queueManager.getAllDownloads().some(
+    (d) => (d.status === 'downloading' || d.status === 'merging' || d.status === 'queued' || d.retryAt) && !d.preflight
+  );
+  if (busy || !completedSinceIdle) return;
+  completedSinceIdle = false;
+  serverEvents.emit('all-complete');
+}
+
 queueManager.setBroadcastCallback((message) => {
   // Let the Electron layer react to finished downloads (notification / sound /
   // "after all downloads" action).
@@ -389,12 +403,13 @@ queueManager.setBroadcastCallback((message) => {
       );
       if (!isPreflight) {
         serverEvents.emit('download-completed', snap || message.payload);
-
-        const busy = queueManager.getAllDownloads().some(
-          (d) => (d.status === 'downloading' || d.status === 'merging' || d.status === 'queued') && !d.preflight
-        );
-        if (!busy) serverEvents.emit('all-complete');
+        completedSinceIdle = true;
+        announceIfAllDone();
       }
+    } else if (message && message.type === 'ERROR' && !message.payload.preflight) {
+      // Son kalan indirme kalıcı hataya düştüyse iş yine bitmiştir ("bitince
+      // bilgisayarı kapat" bütün gece beklemesin). Bekleyen yeniden deneme varsa bitmedi.
+      announceIfAllDone();
     } else if (message && message.type === 'DOWNLOAD_ADDED') {
       // Tamamlanmış bir indirmenin adı/yolu değiştiyse (rename) Electron'un
       // sürükleme beyaz listesini güncelle; aksi halde yeniden adlandırılan
@@ -540,7 +555,7 @@ if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
 // 5. Add single download (STRICT RULE: Requires confirmedByUser: true from Download Dialog)
 app.post('/api/download/add', async (req, res) => {
-  const { url, filename, category, saveDir, segmentsCount, forceVideo, quality, autoStart, confirmedByUser, headers, explicit, queueId } = req.body;
+  const { url, filename, category, saveDir, segmentsCount, forceVideo, quality, autoStart, confirmedByUser, headers, explicit, queueId, returnable } = req.body;
   if (!url) return res.status(400).json({ error: 'URL is required' });
 
   // Tarayıcı eklentisinden gelen istekler kullanıcı onayını atlayamaz ve keyfi saveDir seçemez
@@ -579,7 +594,9 @@ app.post('/api/download/add', async (req, res) => {
     }
     stashHeaders(url, headers); // keep the browser session for the confirmed add
     startPreflight(url, filename, headers); // Onay beklerken arka planda indirmeye başla
-    serverEvents.emit('prompt-add', url);
+    captureDecisions.delete(url); // aynı adresin önceki yakalamasından kalan karar
+    // returnable: eklenti dosyayı tarayıcıya geri alabiliyor → "Tarayıcıyla indir" düğmesi
+    serverEvents.emit('prompt-add', { url, fromBrowser: returnable === true });
     return res.json({ status: 'prompted', message: 'Folder & download confirmation window opened.' });
   }
 
@@ -642,7 +659,57 @@ app.post('/api/download/cancel-preflight', appOnly(getPort), (req, res) => {
   res.json({ ok: true });
 });
 
-// Eklenti, yakaladığı tarayıcı indirmesini ne zaman bırakacağını buradan öğrenir.
+// 5d. "Tarayıcıyla indir": yakalanan dosyayı eklentiye geri verir. Eklenti kararı
+// gerçekten almadan ön indirme silinmez; tarayıcı kapalıysa pencere açık kalır.
+// force: pencere hiç açılamadı (sınır doldu) — bekleyen ön indirme her durumda silinir.
+app.post('/api/download/send-to-browser', appOnly(getPort), async (req, res) => {
+  const { url, force } = req.body || {};
+  if (!url) return res.status(400).json({ error: 'URL is required' });
+  const entry = preflights.get(url);
+  if (entry && entry.confirming) return res.status(409).json({ error: 'Download is already confirmed' });
+
+  markCaptureDecision(url, 'browser');
+  for (let i = 0; i < 40 && captureDecisions.has(url); i++) await new Promise((r) => setTimeout(r, 100));
+  const delivered = !captureDecisions.has(url);
+  if (!delivered) captureDecisions.delete(url);
+  if (entry && (delivered || force)) dropPreflight(url, entry);
+  res.json({ delivered });
+});
+
+// Eklentinin açık pencerelerin TAMAMI için tek istekle karar beklemesi (en çok 25 sn).
+// Pencere başına ayrı istek, tarayıcının sunucu başına 6 bağlantı sınırını doldururdu.
+app.post('/api/capture/decisions', async (req, res) => {
+  if (req.headers['x-ddm-capture'] !== '1') return res.status(403).json({ error: 'Forbidden' });
+  const { urls: rawUrls, wait } = req.body || {};
+  const urls = (Array.isArray(rawUrls) ? rawUrls : []).filter((u) => typeof u === 'string').slice(0, 200);
+  const take = () => {
+    const found = {};
+    for (const url of urls) {
+      const decision = captureDecisions.get(url);
+      if (!decision) continue;
+      captureDecisions.delete(url);
+      found[url] = Date.now() - decision.at > CAPTURE_DECISION_TTL ? 'expired' : decision.status;
+    }
+    return found;
+  };
+
+  let decisions = take();
+  const waitMs = Math.min(25, Math.max(0, Number(wait) || 0)) * 1000;
+  if (Object.keys(decisions).length === 0 && waitMs > 0) {
+    await new Promise((resolve) => {
+      const waiter = { urls: new Set(urls) };
+      const timer = setTimeout(() => waiter.wake(), waitMs);
+      waiter.wake = () => { clearTimeout(timer); captureWaiters.delete(waiter); resolve(); };
+      captureWaiters.add(waiter);
+      res.on('close', waiter.wake);
+    });
+    if (res.destroyed) return; // eklenti vazgeçti: kararı boşa tüketme
+    decisions = take();
+  }
+  res.json({ decisions });
+});
+
+// Eski eklenti sürümleri (≤1.6.6) kararı tek tek buradan yoklar.
 // Kayıt tek kullanımlıktır: ilk okuyan alır (çoklu yoklama yarışı zararsız).
 app.get('/api/capture/decision', (req, res) => {
   // Tek kullanımlık kaydı herhangi bir web sayfası <img>/fetch ile tüketememeli.
@@ -763,7 +830,7 @@ app.post('/api/download/batch', appOnly(getPort), async (req, res) => {
 // 7. Start / Resume download
 app.post('/api/download/:id/start', appOnly(getPort), (req, res) => {
   const { id } = req.params;
-  queueManager.startDownload(id);
+  queueManager.startDownload(id, { fromUser: true });
   res.json({ success: true });
 });
 
@@ -916,6 +983,18 @@ app.post('/api/downloads/reorder', appOnly(getPort), (req, res) => {
   const { orderedIds } = req.body || {};
   queueManager.reorderDownloads(orderedIds);
   res.json({ success: true });
+});
+
+// Listeyi temizle: kaç kayıt kaldırılabilir? / kaldır. Dosyalara dokunulmaz.
+app.get('/api/downloads/clearable', appOnly(getPort), async (req, res) => {
+  const [completed, missing] = await Promise.all([queueManager.findClearable(false), queueManager.findClearable(true)]);
+  res.json({ completed: completed.length, missing: missing.length });
+});
+
+app.post('/api/downloads/clear', appOnly(getPort), async (req, res) => {
+  const { scope } = req.body || {};
+  if (scope !== 'completed' && scope !== 'missing') return res.status(400).json({ error: 'Invalid scope' });
+  res.json({ removed: queueManager.removeRecords(await queueManager.findClearable(scope === 'missing')) });
 });
 
 // İndirmeleri Dışa Aktar (Export - TXT veya JSON)
@@ -1309,6 +1388,8 @@ function onServerReady() {
     }
   }
 
+  queueManager.resumeInterrupted();
+
   // Keep yt-dlp fresh automatically (no user action). Check shortly after start,
   // then every 12 hours while the app runs.
   const maybeUpdate = () => {
@@ -1333,14 +1414,15 @@ function onServerReady() {
  */
 export function shutdownAllDownloads() {
   try {
-    queueManager.engines.forEach((engine) => {
-      if (engine.status === 'downloading' || engine.status === 'merging') {
-        try { engine.pause(); } catch (e) {}
-      }
-    });
+    queueManager.shutdown();
   } catch (err) {
     console.error('Error shutting down downloads:', err);
   }
+}
+
+/** Electron: internet geri geldi ya da bilgisayar uykudan uyandı. */
+export function retryAfterReconnect() {
+  queueManager.retryNetworkErrors();
 }
 
 // Port çakışmasında sessizce ölme: eskiden `listen` hata verince işlenmemiş

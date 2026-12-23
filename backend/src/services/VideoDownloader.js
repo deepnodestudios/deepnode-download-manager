@@ -8,6 +8,7 @@ import { fileURLToPath } from 'url';
 import { StringDecoder } from 'string_decoder';
 import storageService from './StorageService.js';
 import { proxyUrl, siteLoginFor } from './NetworkConfig.js';
+import { classifyError } from '../utils/errors.js';
 
 // Proxy / site girişi ayarlarını yt-dlp argümanlarına çevirir
 export function isValidVideoUrl(url) {
@@ -324,6 +325,12 @@ export async function autoUpdateYtDlp(force = false) {
   // Salt-okunur paketli ikili kendini güncelleyemez -> yazılabilir kopya indir.
   // Böylece açılışta hâlâ eski (paketle gelen) sürümde olan kullanıcılar da
   // güncel sürüme otomatik geçer.
+  // Bilgisayarda ayrıca kurulu yt-dlp kullanıcınındır: ona dokunma. Buraya ancak
+  // yeterince yeniyse gelinir; eskidiğinde ensureYtDlp kendi kopyamıza geçer.
+  if (bin === YTDLP_NAME) {
+    ytDlpReady = null; // uzun süre açık kalan uygulamada yaşı yeniden değerlendir
+    return;
+  }
   if (path.resolve(bin) === path.resolve(BUNDLED_YTDLP)) {
     try {
       if (await downloadLatestYtDlp()) console.log('yt-dlp güncel sürümü indirildi (yazılabilir kopya).');
@@ -351,6 +358,9 @@ export async function autoUpdateYtDlp(force = false) {
           console.log('yt-dlp güncellendi.');
         } else if (/up to date/i.test(out)) {
           // Zaten güncel — yapılacak bir şey yok.
+        } else if (path.resolve(bin) !== path.resolve(YTDLP_PATH)) {
+          // Ayarlardan seçilmiş özel dosya: indirilecek yedek zaten kullanılmazdı.
+          console.warn('Özel yt-dlp güncellenemedi:', out.trim().slice(-200));
         } else if (code !== 0 || /ERROR|failed|cannot|permission|read-only/i.test(out)) {
           // -U başarısız (ör. salt-okunur konum / ağ) -> güncel sürümü yazılabilir kopyaya indir.
           try {
@@ -365,6 +375,16 @@ export async function autoUpdateYtDlp(force = false) {
   });
 }
 
+// Sürüm adı yayın tarihidir: "2026.12.06". Video siteleri sık değiştiği için
+// bir aydan eski sürümde indirmeler bozulmaya başlar.
+const YTDLP_FRESH_DAYS = 30;
+export function isRecentYtDlp(version, now = Date.now()) {
+  const m = /^(\d{4})\.(\d{1,2})\.(\d{1,2})/.exec(String(version || ''));
+  if (!m) return false;
+  const age = now - Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return age <= YTDLP_FRESH_DAYS * 24 * 3600 * 1000;
+}
+
 export async function ensureYtDlp() {
   const configured = storageService.settings.ytDlpPath;
   // Ayar değişince (veya özel dosya silinince) önbelleği tazele; eskiden uygulama
@@ -375,10 +395,16 @@ export async function ensureYtDlp() {
   ytDlpReady = (async () => {
     if (configured && fs.existsSync(configured)) return configured;
 
+    // Bilgisayarda ayrıca kurulu yt-dlp (pip/winget) yeniyse o kullanılır: tek
+    // dosyalık kopyamızdan ~2 kat hızlı açılır. Eskiden sürümüne bakılmıyordu; yıllar
+    // önce kurulmuş bir sürüm hep kullanılıyor, indirdiğimiz güncel kopya boşa gidiyordu.
+    // Kullanıcı otomatik güncellemeyi kapattıysa kendi kurulumuna karışılmaz.
+    let onPath = '';
     try {
-      const probe = spawnSync(isWin ? 'yt-dlp.exe' : 'yt-dlp', ['--version'], { encoding: 'utf-8', env: YTDLP_ENV });
-      if (probe.status === 0) return isWin ? 'yt-dlp.exe' : 'yt-dlp';
+      const probe = spawnSync(YTDLP_NAME, ['--version'], { encoding: 'utf-8', env: YTDLP_ENV });
+      if (probe.status === 0) onPath = String(probe.stdout || '').trim();
     } catch (e) {}
+    if (onPath && (isRecentYtDlp(onPath) || storageService.settings.autoUpdateYtDlp === false)) return YTDLP_NAME;
 
     if (isValidBinary(YTDLP_PATH)) return YTDLP_PATH;
 
@@ -392,6 +418,7 @@ export async function ensureYtDlp() {
       }
     } catch (e) {}
 
+    if (onPath) return YTDLP_NAME; // eski ama indirilemedi: hiç yoktan iyidir
     if (isValidBinary(BUNDLED_YTDLP)) return BUNDLED_YTDLP;
 
     throw new Error('yt-dlp not found. Check your internet connection or antivirus.');
@@ -1552,7 +1579,7 @@ export class VideoDownloader extends EventEmitter {
       if (/cookie|decrypt|dpapi/i.test(line)) {
         this.errorMsg = line.replace(/^ERROR:\s*/, '').slice(0, 300);
       } else if (/404|403|Forbidden|Not Found|Expired/i.test(line)) {
-        this.errorMsg = 'Bağlantı süresi doldu (404/403). İndirme adresini yenileyin.';
+        this.errorMsg = 'Link expired (404/403)'; // arayüz çevirir: i18n errorText
         if (this.referer) {
           this.emit('link-expired', { id: this.id, referer: this.referer });
         }
@@ -1610,7 +1637,7 @@ export class VideoDownloader extends EventEmitter {
     this.emit('status-change', { id: this.id, status: this.status });
   }
 
-  toSnapshot() {
+  toSnapshot(opts = {}) {
     return {
       id: this.id,
       kind: 'video',
@@ -1634,6 +1661,9 @@ export class VideoDownloader extends EventEmitter {
       segmentsCount: 1,
       checksum: null,
       errorMsg: this.errorMsg,
+      errorKind: this.status === 'error' ? classifyError(this.errorMsg) : null,
+      retryAt: this.retryAt || null,
+      interrupted: opts.secrets && (this.interrupted || this.retryAt) ? true : undefined, // bkz. DownloadEngine
       // Boş bırakılmaz: onay sonrası tam anlık görüntüde alan yoksa istemci
       // eski `preflight: true` değerini koruyup indirmeyi gizli tutuyordu.
       preflight: Boolean(this.preflight),

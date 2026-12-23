@@ -29,6 +29,8 @@ export default function SettingsModal({ isOpen, onClose, settings, onSaveSetting
   const [minimizeToTrayOnClose, setMinimizeToTrayOnClose] = useState(settings?.minimizeToTrayOnClose ?? true);
   const [useCategoryFolders, setUseCategoryFolders] = useState(settings?.useCategoryFolders ?? true);
   const [autoStartDownloads, setAutoStartDownloads] = useState(settings?.autoStartDownloads ?? true);
+  const [autoResume, setAutoResume] = useState(settings?.autoResume ?? true);
+  const [preventSleep, setPreventSleep] = useState(settings?.preventSleep ?? true);
   const [duplicateAction, setDuplicateAction] = useState(settings?.duplicateAction || 'rename');
   const [maxRetries, setMaxRetries] = useState(settings?.maxRetries ?? 5);
   const [connectionTimeoutSec, setConnectionTimeoutSec] = useState(settings?.connectionTimeoutSec ?? 30);
@@ -102,6 +104,8 @@ export default function SettingsModal({ isOpen, onClose, settings, onSaveSetting
     setMinimizeToTrayOnClose(settings.minimizeToTrayOnClose ?? true);
     setUseCategoryFolders(settings.useCategoryFolders ?? true);
     setAutoStartDownloads(settings.autoStartDownloads ?? true);
+    setAutoResume(settings.autoResume ?? true);
+    setPreventSleep(settings.preventSleep ?? true);
     setDuplicateAction(settings.duplicateAction || 'rename');
     setMaxRetries(settings.maxRetries ?? 5);
     setConnectionTimeoutSec(settings.connectionTimeoutSec ?? 30);
@@ -161,6 +165,8 @@ export default function SettingsModal({ isOpen, onClose, settings, onSaveSetting
         useCategoryFolders,
         categoryDirs,
         autoStartDownloads,
+        autoResume,
+        preventSleep,
         duplicateAction,
         maxRetries: Number(maxRetries),
         connectionTimeoutSec: Number(connectionTimeoutSec),
@@ -198,12 +204,7 @@ export default function SettingsModal({ isOpen, onClose, settings, onSaveSetting
 
   const browseDownloadDir = async () => {
     try {
-      let selected = await selectFolder();
-      if (!selected) {
-        const res = await fetch('/api/select-folder', { method: 'POST' });
-        const data = await res.json();
-        if (data && data.folderPath) selected = data.folderPath;
-      }
+      const selected = await selectFolder();
       if (selected) setDownloadDir(selected);
     } catch (err) {
       console.error('Folder browser error:', err);
@@ -212,12 +213,7 @@ export default function SettingsModal({ isOpen, onClose, settings, onSaveSetting
 
   const browseCategoryDir = async (cat) => {
     try {
-      let selected = await selectFolder();
-      if (!selected) {
-        const res = await fetch('/api/select-folder', { method: 'POST' });
-        const data = await res.json();
-        if (data && data.folderPath) selected = data.folderPath;
-      }
+      const selected = await selectFolder();
       if (selected) {
         setCategoryDirs((prev) => ({ ...prev, [cat]: selected }));
       }
@@ -508,6 +504,14 @@ export default function SettingsModal({ isOpen, onClose, settings, onSaveSetting
                 <label className="dn-check">
                   <input type="checkbox" checked={autoStartDownloads} onChange={(e) => setAutoStartDownloads(e.target.checked)} />
                   <span>{t('chk_auto_start')}</span>
+                </label>
+                <label className="dn-check">
+                  <input type="checkbox" checked={autoResume} onChange={(e) => setAutoResume(e.target.checked)} />
+                  <span>{t('chk_auto_resume')}</span>
+                </label>
+                <label className="dn-check">
+                  <input type="checkbox" checked={preventSleep} onChange={(e) => setPreventSleep(e.target.checked)} />
+                  <span>{t('chk_prevent_sleep')}</span>
                 </label>
                 <label className="dn-check">
                   <input type="checkbox" checked={clipboardWatch} onChange={(e) => setClipboardWatch(e.target.checked)} />

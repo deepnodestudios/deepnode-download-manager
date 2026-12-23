@@ -4,15 +4,30 @@ import {
   Play, Pause, Trash2, Layers, Video, Music, Archive, FileText, Cpu, Image as ImageIcon, Folder, FolderOpen, ExternalLink, AlertCircle, CheckCircle2, Clock,
   RotateCcw, Link2, Edit3, Info, XCircle, CheckSquare, Square, DownloadCloud, RefreshCw, ChevronUp, ChevronDown, ArrowUpDown, Search, ArrowUp, ArrowDown, ChevronsUp, ChevronsDown, Gauge
 } from 'lucide-react';
-import { useT } from '../i18n';
+import { useT, queueLabel, errorText } from '../i18n';
 import { isElectron, popupDownloadMenu } from '../native';
 import RefreshUrlModal from './RefreshUrlModal';
 
 // Sabit sütun genişlikleri (px) — içerik değişse bile sütunlar yatay kaymaz.
 // Kullanıcı ayraçları sürükleyerek değiştirebilir; tercihler localStorage'da saklanır.
 const DEFAULT_COL_ORDER = ['select', 'name', 'size', 'progress', 'speed', 'eta', 'status', 'date', 'actions'];
-const DEFAULT_COL_WIDTHS = { select: 36, size: 90, progress: 75, speed: 85, eta: 75, status: 130, date: 130, actions: 170 }; // 'name' is fluid by default
+// Dosya adı esnektir ve kalan TÜM alanı alır; diğerleri içeriğin sığdığı kadar dar.
+const DEFAULT_COL_WIDTHS = { select: 36, size: 90, progress: 80, speed: 92, eta: 80, status: 136, date: 88, actions: 164 };
 const MIN_COL_WIDTH = 56;
+const MIN_NAME_WIDTH = 200;
+
+// Hataya düştü ama bir süre sonra kendiliğinden yeniden denenecek
+const isWaitingRetry = (item) => item.status === 'error' && Boolean(item.retryAt);
+const canPauseItem = (item) => item.status === 'downloading' || isWaitingRetry(item);
+
+// Eklenme zamanı kimlikte saklıdır: "dl_<zaman>_<rastgele>"
+function addedAt(item) {
+  const d = new Date(parseInt(item.id.split('_')[1], 10));
+  return {
+    date: d.toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' }),
+    time: d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  };
+}
 const COL_WIDTHS_KEY = 'dn-col-widths-v2';
 const COL_ORDER_KEY = 'dn-col-order';
 
@@ -191,7 +206,7 @@ export default function DownloadList({
     document.body.style.cursor = 'col-resize';
   }, [colWidths]);
 
-  const totalColWidth = Object.values(colWidths).reduce((a, b) => a + (typeof b === 'number' ? b : 0), 0) + (typeof colWidths.name === 'number' ? 0 : 200);
+  const totalColWidth = Object.values(colWidths).reduce((a, b) => a + (typeof b === 'number' ? b : 0), 0) + (typeof colWidths.name === 'number' ? 0 : MIN_NAME_WIDTH);
 
   // --- Selection helpers ---
   const toggleSelect = useCallback((id) => {
@@ -254,7 +269,7 @@ export default function DownloadList({
   const bulkPause = useCallback(() => {
     selectedIds.forEach(id => {
       const item = downloads.find(d => d.id === id);
-      if (item && item.status === 'downloading') onPause(id);
+      if (item && canPauseItem(item)) onPause(id);
     });
   }, [selectedIds, downloads, onPause]);
 
@@ -500,8 +515,8 @@ export default function DownloadList({
     if (item.status === 'completed') it.push({ command: 'open', label: t('ctx_open') });
     it.push({ command: 'reveal', label: t('ctx_open_folder') });
     it.push({ type: 'separator' });
-    if (item.status === 'downloading') it.push({ command: 'pause', label: t('ctx_pause') });
-    else if (item.status !== 'completed') it.push({ command: 'start', label: t('ctx_start') });
+    if (canPauseItem(item)) it.push({ command: 'pause', label: t('ctx_pause') });
+    if (item.status !== 'downloading' && item.status !== 'completed') it.push({ command: 'start', label: t('ctx_start') });
     it.push({ command: 'redownload', label: t('ctx_redownload') });
     it.push({ command: 'refreshurl', label: t('ctx_refresh_url') });
     it.push({ command: 'rename', label: t('ctx_rename') });
@@ -512,7 +527,7 @@ export default function DownloadList({
         label: t('ctx_move_to_queue') || 'Kuyruğa Taşı',
         submenu: queues.map(q => ({
           command: `queue:${q.id}`,
-          label: (item.queueId || 'main') === q.id ? `✓ ${q.name}` : q.name
+          label: (item.queueId || 'main') === q.id ? `✓ ${queueLabel(t, q)}` : queueLabel(t, q)
         }))
       });
       it.push({ type: 'separator' });
@@ -724,8 +739,7 @@ export default function DownloadList({
         ctx.font = '13px "JetBrains Mono", ui-monospace, monospace, sans-serif';
         let maxRowW = 0;
         for (const item of downloads) {
-          const dateStr = new Date(parseInt(item.id.split('_')[1])).toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute:'2-digit' });
-          const w = ctx.measureText(dateStr).width;
+          const w = ctx.measureText(addedAt(item).date).width;
           if (w > maxRowW) maxRowW = w;
         }
         requiredWidth = Math.max(requiredWidth, maxRowW + 36);
@@ -776,7 +790,7 @@ export default function DownloadList({
 
   const canPause = [...selectedIds].some(id => {
     const item = downloads.find(d => d.id === id);
-    return item && item.status === 'downloading';
+    return item && canPauseItem(item);
   });
   const canResume = [...selectedIds].some(id => {
     const item = downloads.find(d => d.id === id);
@@ -829,7 +843,9 @@ export default function DownloadList({
           {colOrder.map(colId => (
             <col key={colId} style={{ width: colWidths[colId] }} />
           ))}
-          <col style={{ width: 'auto' }} />
+          {/* Boş sütun yalnız kullanıcı ad sütununu elle sabitlediyse yer kaplar;
+              eskiden boşluğun yarısını alıp dosya adını 3 harfe düşürüyordu. */}
+          <col style={{ width: typeof colWidths.name === 'number' ? 'auto' : 0 }} />
         </colgroup>
         <thead>
           <tr>
@@ -915,7 +931,7 @@ export default function DownloadList({
                 {colOrder.map(colId => {
                   switch(colId) {
                     case 'select': return (
-                      <td key="select" style={{ textAlign: 'center' }}>
+                      <td key="select" style={{ textAlign: 'center', padding: 0 }}>
                         <span className="row-checkbox" onClick={(e) => { e.stopPropagation(); toggleSelect(item.id); setFocusedIndex(index); lastClickedIndex.current = index; }}>
                           {isSelected ? <CheckSquare size={15} color="var(--primary-2)" /> : <Square size={15} color="var(--text-dark)" />}
                         </span>
@@ -929,15 +945,21 @@ export default function DownloadList({
                           </div>
                           <div style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                             <div className="filename-main">{item.filename}</div>
-                            <div className="filename-sub">
-                              {categoryLabel(item.category)} • {t('seg_parts', { n: item.segmentsCount || 8 })}
-                            </div>
+                            {item.status === 'error' && item.errorMsg ? (
+                              <div className="filename-sub" style={{ color: 'var(--danger)' }} title={[...new Set([errorText(t, item.errorMsg, item.errorKind), item.errorMsg])].join('\n')}>
+                                {errorText(t, item.errorMsg, item.errorKind)}
+                              </div>
+                            ) : (
+                              <div className="filename-sub">
+                                {categoryLabel(item.category)} • {t('seg_parts', { n: item.segmentsCount || 8 })}
+                              </div>
+                            )}
                           </div>
                         </div>
                       </td>
                     );
                     case 'size': return (
-                      <td key="size" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', whiteSpace: 'nowrap', textAlign: 'center' }}>
+                      <td key="size" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', whiteSpace: 'nowrap', textAlign: 'center', padding: '5px 4px' }}>
                         <div className="cell-strong">{formatBytes(item.downloadedBytes)}</div>
                         <div style={{ color: 'var(--text-dark)', fontSize: '0.75rem' }}>{formatBytes(item.totalSize)}</div>
                       </td>
@@ -948,7 +970,7 @@ export default function DownloadList({
                       </td>
                     );
                     case 'speed': return (
-                      <td key="speed" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--link)', fontWeight: '600', whiteSpace: 'nowrap', textAlign: 'center' }}>
+                      <td key="speed" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--link)', fontWeight: '600', whiteSpace: 'nowrap', textAlign: 'center', padding: '5px 4px' }}>
                         {item.status === 'downloading' ? `${formatBytes(item.speed)}/s` : '-'}
                         {item.speedLimitKbps > 0 && (
                           <div style={{ fontSize: '10px', color: '#eab308', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '3px', marginTop: '2px' }} title={t('tip_custom_speed_limit') || 'Özel Hız Limiti'}>
@@ -958,34 +980,46 @@ export default function DownloadList({
                       </td>
                     );
                     case 'eta': return (
-                      <td key="eta" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', textAlign: 'center' }}>
+                      <td key="eta" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', textAlign: 'center', padding: '5px 4px' }}>
                         {item.status === 'downloading' ? formatSeconds(item.eta) : '-'}
                       </td>
                     );
                     case 'status': return (
-                      <td key="status" style={{ textAlign: 'center' }}>
-                        {getStatusBadge(item.status)}
+                      <td key="status" style={{ textAlign: 'center', padding: '5px 4px' }}>
+                        {isWaitingRetry(item) ? (
+                          <>
+                            <span className="status-pill status-paused"><Clock size={12} /> {t('st_waiting')}</span>
+                            <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '1px', whiteSpace: 'nowrap' }}>
+                              {t('retry_at', { time: new Date(item.retryAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) })}
+                            </div>
+                          </>
+                        ) : getStatusBadge(item.status)}
                         {item.virusAlert && (
-                          <div style={{ fontSize: '10px', color: '#ef4444', fontWeight: 600, marginTop: '2px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '3px' }} title="Zararlı yazılım tespit edildi!">
+                          <div style={{ fontSize: '10px', color: '#ef4444', fontWeight: 600, marginTop: '2px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '3px' }} title={t('virus_alert')}>
                             <AlertCircle size={10} /> {t('virus_alert') || 'Virüs Uyarısı!'}
                           </div>
                         )}
                       </td>
                     );
-                    case 'date': return (
-                      <td key="date" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.82rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', textAlign: 'center' }}>
-                        {new Date(parseInt(item.id.split('_')[1])).toLocaleString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute:'2-digit' })}
-                      </td>
-                    );
+                    case 'date': {
+                      const added = addedAt(item);
+                      return (
+                        <td key="date" style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', textAlign: 'center', padding: '5px 4px' }}>
+                          <div>{added.date}</div>
+                          <div style={{ color: 'var(--text-dark)', fontSize: '0.75rem' }}>{added.time}</div>
+                        </td>
+                      );
+                    }
                     case 'actions': return (
                       <td
                         key="actions"
-                        style={{ textAlign: 'center' }}
+                        style={{ textAlign: 'center', padding: '5px 4px' }}
                         onClick={(e) => e.stopPropagation()}
                         onDoubleClick={(e) => e.stopPropagation()}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
-                          {/* Kuyrukta Yukarı / Aşağı Taşı */}
+                          {/* Kuyrukta Yukarı / Aşağı Taşı (üst üste: ad sütununa yer kalsın) */}
+                          <div style={{ display: 'flex', flexDirection: 'column' }}>
                           <button
                             type="button"
                             className="btn btn-ghost btn-icon"
@@ -1004,6 +1038,7 @@ export default function DownloadList({
                           >
                             <ArrowDown size={12} />
                           </button>
+                          </div>
 
                           {item.status === 'completed' && (
                             <button
@@ -1086,15 +1121,16 @@ export default function DownloadList({
 
           <div className="dn-ctx-sep" />
 
-          {menu.item.status === 'downloading' ? (
+          {canPauseItem(menu.item) && (
             <div className="dn-ctx-item" onClick={() => run(onPause, menu.item.id)}>
               <Pause size={14} /> {t('ctx_pause')}
             </div>
-          ) : menu.item.status !== 'completed' ? (
+          )}
+          {menu.item.status !== 'downloading' && menu.item.status !== 'completed' && (
             <div className="dn-ctx-item" onClick={() => run(onStart, menu.item.id)}>
               <Play size={14} /> {t('ctx_start')}
             </div>
-          ) : null}
+          )}
 
           <div className="dn-ctx-item" onClick={() => run(onRedownload, menu.item)}>
             <RotateCcw size={14} /> {t('ctx_redownload')}
@@ -1124,7 +1160,7 @@ export default function DownloadList({
                     style={{ padding: '3px 8px', fontSize: '11px', textAlign: 'left', display: 'flex', justifyContent: 'space-between' }}
                     onClick={() => run(onMoveToQueue, menu.item.id, q.id)}
                   >
-                    <span>{q.name}</span>
+                    <span>{queueLabel(t, q)}</span>
                     {(menu.item.queueId || 'main') === q.id && <span>✓</span>}
                   </button>
                 ))}

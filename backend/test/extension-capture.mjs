@@ -21,13 +21,15 @@ const check = (name, ok, detail = '') => {
   else { failed++; console.log(`  ✗ ${name}${detail ? ' → ' + detail : ''}`); }
 };
 
-function makeEnv({ appUp = true, addStatus = 'prompted', filter = { enableFileFiltering: true, capturedExtensions: 'ZIP EXE APK PDF', ignoredExtensions: 'TORRENT CSS' } } = {}) {
-  const calls = { cancel: [], erase: [], download: [], add: [], settingsHeaders: [] };
+function makeEnv({ appUp = true, addStatus = 'prompted', decide = null, filter = { enableFileFiltering: true, capturedExtensions: 'ZIP EXE APK PDF', ignoredExtensions: 'TORRENT CSS' } } = {}) {
+  const calls = { cancel: [], erase: [], download: [], add: [], settingsHeaders: [], decisions: [] };
   const listeners = {};
   const ev = (name) => ({ addListener: (fn) => { (listeners[name] = listeners[name] || []).push(fn); }, removeListener() {} });
   const store = {};
+  const session = {};
+  const state = { appUp };
   const chrome = {
-    runtime: { lastError: undefined, getManifest: () => ({ version: '9.9.9' }), onInstalled: ev('installed'), onMessage: ev('message'), onConnect: ev('connect') },
+    runtime: { id: 'ddm-eklenti', lastError: undefined, getManifest: () => ({ version: '9.9.9' }), onInstalled: ev('installed'), onMessage: ev('message'), onConnect: ev('connect') },
     i18n: { getUILanguage: () => 'tr' },
     storage: {
       local: {
@@ -35,7 +37,7 @@ function makeEnv({ appUp = true, addStatus = 'prompted', filter = { enableFileFi
         set: (obj, cb) => { Object.assign(store, obj); if (cb) cb(); },
         remove: () => {}
       },
-      session: { get: async () => ({}), set: async () => {}, remove: () => {} },
+      session: { get: async (key) => (typeof key === 'string' && key in session ? { [key]: structuredClone(session[key]) } : {}), set: async (obj) => { Object.assign(session, structuredClone(obj)); }, remove: () => {} },
       onChanged: ev('storageChanged')
     },
     alarms: { create: () => {}, onAlarm: ev('alarm') },
@@ -55,7 +57,14 @@ function makeEnv({ appUp = true, addStatus = 'prompted', filter = { enableFileFi
   };
   const json = (obj) => ({ ok: true, headers: { get: () => 'application/json' }, json: async () => obj });
   const fetch = async (url, opts = {}) => {
-    if (!appUp) throw new Error('ECONNREFUSED');
+    if (!state.appUp) throw new Error('ECONNREFUSED');
+    if (url.includes('/api/capture/decisions')) {
+      const body = JSON.parse(opts.body);
+      calls.decisions.push(body.urls);
+      await tick(200);
+      if (opts.signal && opts.signal.aborted) throw new Error('aborted');
+      return json({ decisions: decide ? decide(body.urls) : {} });
+    }
     if (url.includes('/api/handshake')) return json({ app: 'deepnode', apiVersion: 1 });
     if (url.includes('/api/settings')) {
       calls.settingsHeaders.push(opts.headers || {});
@@ -77,7 +86,7 @@ function makeEnv({ appUp = true, addStatus = 'prompted', filter = { enableFileFi
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(extDir, 'strings.js'), 'utf8'), ctx);
   vm.runInContext(fs.readFileSync(path.join(extDir, 'background.js'), 'utf8'), ctx);
-  return { ctx, calls, listeners, store };
+  return { ctx, calls, listeners, store, state, session };
 }
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -85,7 +94,7 @@ const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 async function capture(env, item) {
   let suggested = 0;
   const fn = env.listeners.determine[0];
-  fn({ id: item.id, url: item.url, finalUrl: item.finalUrl || item.url, filename: item.filename || '', state: 'in_progress', mime: item.mime || '', referrer: 'https://site.example/page' }, () => { suggested++; });
+  fn({ id: item.id, url: item.url, finalUrl: item.finalUrl || item.url, filename: item.filename || '', byExtensionId: item.byExtensionId, state: 'in_progress', mime: item.mime || '', referrer: 'https://site.example/page' }, () => { suggested++; });
   // handleDownloadItem async; iptal/finalize zamanlayıcıları için bekle
   for (let i = 0; i < 40; i++) await tick(10);
   await tick(150);
@@ -178,6 +187,49 @@ async function main() {
     const before = env.calls.add.length;
     const r = await capture(env, { id: 17, url: 'https://cdn.example.com/doc.pdf', filename: 'doc.pdf' });
     check('Yeniden başlatılan indirme tekrar yakalanmadı', env.calls.add.length === before && !env.calls.cancel.includes(17) && r.suggested === 1);
+  }
+
+  // 7) Kullanıcı DDM penceresinde "Tarayıcıyla indir" dedi
+  {
+    const url = 'https://cdn.example.com/geri.zip';
+    const env = makeEnv({ decide: (urls) => (urls.includes(url) ? { [url]: 'browser' } : {}) });
+    await tick(20);
+    await capture(env, { id: 21, url, filename: 'geri.zip' });
+    check('Geri verme: DDM\'ye geri verilebilir olarak gönderildi', env.calls.add[0].returnable === true);
+    check('Geri verme: dosya tarayıcıda yeniden başlatıldı', env.calls.download.filter((u) => u === url).length === 1);
+    const before = env.calls.add.length;
+    await capture(env, { id: 22, url: 'https://ayna.example.com/geri-yonlenmis.zip', filename: 'geri.zip', byExtensionId: 'ddm-eklenti' });
+    check('Geri verme: başka adrese yönlense de tekrar yakalanmadı', env.calls.add.length === before && !env.calls.cancel.includes(22));
+    check('Geri verme: bekleyen kalmadı', Object.keys(env.session.pendingCaptures || {}).length === 0);
+  }
+
+  // 8) Pencere kapatıldı -> tarayıcıda başlatılmaz
+  {
+    const url = 'https://cdn.example.com/vazgec.zip';
+    const env = makeEnv({ decide: () => ({ [url]: 'cancelled' }) });
+    await tick(20);
+    await capture(env, { id: 23, url, filename: 'vazgec.zip' });
+    check('Vazgeçildi: tarayıcıda başlatılmadı', env.calls.download.length === 0);
+  }
+
+  // 9) Onay beklerken uygulama kapandı -> dosya kaybolmaz
+  {
+    const url = 'https://cdn.example.com/kapandi.zip';
+    const env = makeEnv();
+    await tick(20);
+    await capture(env, { id: 24, url, filename: 'kapandi.zip' });
+    env.state.appUp = false;
+    for (let i = 0; i < 100 && env.calls.download.length === 0; i++) await tick(100);
+    check('Uygulama kapandı: dosya tarayıcıda yeniden başlatıldı', env.calls.download.includes(url));
+  }
+
+  // 10) Birden çok pencere tek istekte beklenir (sunucu başına 6 bağlantı sınırı)
+  {
+    const env = makeEnv();
+    await tick(20);
+    for (let i = 0; i < 8; i++) env.listeners.determine[0]({ id: 30 + i, url: `https://cdn.example.com/cok${i}.zip`, filename: `cok${i}.zip`, state: 'in_progress' }, () => {});
+    for (let i = 0; i < 40 && !env.calls.decisions.some((u) => u.length === 8); i++) await tick(100);
+    check('8 yakalamanın hepsi tek istekte izlenir', env.calls.decisions.some((u) => u.length === 8), JSON.stringify(env.calls.decisions.map((u) => u.length)));
   }
 
   console.log(`\n✅ ${passed} geçti, ${failed} kaldı\n`);

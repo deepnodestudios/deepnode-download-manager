@@ -107,6 +107,28 @@ export function I18nProvider({ languagePref, children }) {
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }
 
+// Varsayılan kuyrukların kayıtlı adı Türkçedir; arayüz dilinde gösterilir.
+// Kullanıcının kendi açtığı kuyruklar kendi adıyla kalır.
+export function queueLabel(t, queue) {
+  if (queue.id === 'main') return t('queue_main');
+  if (queue.id === 'sync') return t('queue_sync');
+  return queue.name;
+}
+
+// Sunucudan sabit metinle gelen hatalar -> arayüz dili. (İkincisi eski sürümlerin
+// kayıtlarında kalan Türkçe metin.) Listede olmayan teknik mesajlar aynen gösterilir.
+const ERROR_KEYS = {
+  'Link expired (404/403)': 'err_link_expired',
+  'Bağlantı süresi doldu (404/403). İndirme adresini yenileyin.': 'err_link_expired',
+  'Existing file is in use': 'err_file_locked'
+};
+// kind: sunucunun belirlediği hata türü (backend/src/utils/errors.js)
+export function errorText(t, message, kind) {
+  if (ERROR_KEYS[message]) return t(ERROR_KEYS[message]);
+  if (kind === 'expired') return t('err_link_expired');
+  return kind ? t('err_' + kind) : message;
+}
+
 export function useT() {
   return useContext(I18nContext);
 }

@@ -5,69 +5,108 @@ import { EventEmitter } from 'events';
 import storageService from './StorageService.js';
 import { proxyAgent, authHeaderFor } from './NetworkConfig.js';
 import { requestFollowingRedirects } from '../utils/http.js';
-import { safeName } from '../utils/paths.js';
+import { classifyError } from '../utils/errors.js';
+import { safeName, filenameFromContentDisposition, filenameFromUrl } from '../utils/paths.js';
 
-// ---- Global bandwidth limiter (shared by ALL downloads) ----
-// The configured limit is a TOTAL cap: 3 concurrent downloads share one budget.
-const GLOBAL_BW = { windowStart: Date.now(), bytes: 0, paused: new Set(), active: new Set(), timer: null };
+// ---- Akışı duraklatma nedenleri ----
+// Bir yanıt akışı aynı anda birden çok nedenle duraklatılabilir: disk yetişemiyor,
+// genel hız sınırı, indirmeye/kuyruğa özel hız sınırı. Akış ancak TÜM nedenler
+// kalkınca sürer. Eskiden her neden ayrı kümede tutuluyor ve disk boşalınca akış,
+// özel hız sınırına bakılmadan devam ettiriliyordu: özel sınır hiç çalışmıyordu.
+const HOLDS = new WeakMap(); // res -> Set<neden>
 
-// Diske yazma kuyruğu dolduğu için duraklatılmış akışlar. Hız sınırlayıcının
-// duraklattıklarından AYRI tutulur; yoksa `bwResumeAll()` disk beklerken de
-// akışı devam ettirip belleği şişirirdi.
-const DRAIN_PAUSED = new Set();
+function hold(res, reason) {
+  let reasons = HOLDS.get(res);
+  if (!reasons) { reasons = new Set(); HOLDS.set(res, reasons); }
+  reasons.add(reason);
+  try { res.pause(); } catch (e) { /* akış zaten kapanmış */ }
+}
 
-function globalLimitBytesPerSec() {
+function unhold(res, reason) {
+  const reasons = HOLDS.get(res);
+  if (!reasons || !reasons.delete(reason) || reasons.size > 0) return;
+  HOLDS.delete(res);
+  try { res.resume(); } catch (e) { /* akış zaten kapanmış */ }
+}
+
+const isHeld = (res) => HOLDS.has(res);
+
+// Hız sınırlayıcı: inen her bayt "borç" yazar, borç sınır hızında erir. Borç
+// oluşunca sınıra bağlı TÜM akışlar durur, eriyince birlikte sürer. Böylece uzun
+// vadeli ortalama, parça sayısından bağımsız olarak ayarlanan hıza eşitlenir.
+class RateLimiter {
+  constructor(getLimit) {
+    this.getLimit = getLimit; // bayt/sn, 0 = sınırsız (ayar canlı okunur)
+    this.active = new Set();
+    this.held = new Set();
+    this.debt = 0;
+    this.last = Date.now();
+    this.timer = null;
+  }
+
+  add(res) { this.active.add(res); }
+
+  remove(res) {
+    this.active.delete(res);
+    this.held.delete(res);
+  }
+
+  consume(bytes, res) {
+    const limit = this.getLimit();
+    if (!(limit > 0)) { this.debt = 0; return; }
+    // Veri alan akış sıranın sonuna geçer; yoksa düşük sınırda hep ilk parça iner,
+    // diğer bağlantılar hiç veri okunmadığı için sunucu tarafından kapatılırdı.
+    if (this.active.delete(res)) this.active.add(res);
+    this._decay(limit);
+    this.debt += bytes;
+    if (this.debt <= 0) return;
+    for (const s of this.active) {
+      if (!this.held.has(s)) { this.held.add(s); hold(s, this); }
+    }
+    this._arm(limit);
+  }
+
+  // Borç en çok 100 ms'lik "alacağa" iner: Windows zamanlayıcısının 15 ms'ye varan
+  // gecikmesi böyle telafi edilir, yoksa gerçek hız ayarın ~%20 altında kalıyordu.
+  _decay(limit) {
+    const now = Date.now();
+    this.debt = Math.max(-limit * 0.1, this.debt - ((now - this.last) * limit) / 1000);
+    this.last = now;
+  }
+
+  _arm(limit) {
+    if (this.timer) return;
+    // En çok 1 sn uyu: kullanıcı bu sırada sınırı değiştirirse hemen etki etsin
+    const delay = Math.min(1000, Math.max(5, (this.debt / limit) * 1000));
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      const current = this.getLimit();
+      if (current > 0) {
+        this._decay(current);
+        if ((this.debt / current) * 1000 > 5) return this._arm(current);
+      }
+      this.release();
+    }, delay);
+  }
+
+  release() {
+    const list = [...this.held];
+    this.held.clear();
+    list.forEach((s) => unhold(s, this));
+  }
+
+  reset() {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
+    this.debt = 0;
+    this.release();
+  }
+}
+
+// Ayarlardaki genel sınır TOPLAM tavandır: tüm indirmeler tek bütçeyi paylaşır.
+const GLOBAL_LIMITER = new RateLimiter(() => {
   const kbps = storageService.settings.globalSpeedLimitKbps || 0;
   return kbps > 0 ? kbps * 1024 : 0;
-}
-
-function bwResumeAll() {
-  GLOBAL_BW.paused.forEach((s) => {
-    if (DRAIN_PAUSED.has(s)) return; // disk hâlâ yetişemiyor — duraklı kalsın
-    try { s.resume(); } catch (e) { /* akış zaten kapanmış */ }
-  });
-  GLOBAL_BW.paused.clear();
-}
-
-function bwConsume(bytes, res) {
-  const limit = globalLimitBytesPerSec();
-  if (!limit) return;
-
-  const now = Date.now();
-  if (now - GLOBAL_BW.windowStart >= 1000) {
-    // Carry the overshoot into the next window (socket buffers always deliver a
-    // bit past the pause), so the long-run average matches the configured cap.
-    GLOBAL_BW.bytes = Math.max(0, GLOBAL_BW.bytes - limit);
-    GLOBAL_BW.windowStart = now;
-    bwResumeAll();
-  }
-
-  GLOBAL_BW.bytes += bytes;
-
-  if (GLOBAL_BW.bytes >= limit) {
-    // Pause EVERY active stream, not just the one that crossed the budget —
-    // otherwise each concurrent download overshoots by one chunk (n × limit).
-    GLOBAL_BW.active.forEach((s) => {
-      if (!GLOBAL_BW.paused.has(s)) {
-        try { s.pause(); } catch (e) { /* akış zaten kapanmış */ }
-        GLOBAL_BW.paused.add(s);
-      }
-    });
-    if (!GLOBAL_BW.paused.has(res)) {
-      try { res.pause(); } catch (e) { /* akış zaten kapanmış */ }
-      GLOBAL_BW.paused.add(res);
-    }
-    if (!GLOBAL_BW.timer) {
-      const delay = Math.max(5, 1000 - (now - GLOBAL_BW.windowStart) + 5);
-      GLOBAL_BW.timer = setTimeout(() => {
-        GLOBAL_BW.timer = null;
-        GLOBAL_BW.bytes = Math.max(0, GLOBAL_BW.bytes - globalLimitBytesPerSec());
-        GLOBAL_BW.windowStart = Date.now();
-        bwResumeAll();
-      }, delay);
-    }
-  }
-}
+});
 
 // Retry count / timeout come from Settings (read live so changes apply at once)
 function maxSegmentRetries() {
@@ -79,7 +118,34 @@ function connectionTimeoutMs() {
   return (Number.isFinite(n) && n > 0 ? n : 30) * 1000;
 }
 
+// Sunucu "çok fazla bağlantı/istek" diyor olabilir mi? (429/503/5xx ya da ağ
+// düzeyinde kopma.) 403/404 gibi kalıcı yanıtlar buraya girmez.
+function isOverloadError(err) {
+  const s = err && err.statusCode;
+  return !s || s === 408 || s === 429 || s >= 500;
+}
+
+// Retry-After: saniye ya da HTTP tarihi. Geçersizse 0.
+function parseRetryAfterMs(value) {
+  if (!value) return 0;
+  const sec = Number(value);
+  const ms = Number.isFinite(sec) ? sec * 1000 : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? ms : 0;
+}
+
+// Bundan az ilerleme "veri indi" sayılmaz (birkaç bayt verip kesen sunucuda
+// sonsuza dek denememek için).
+const MIN_PROGRESS_BYTES = 16 * 1024;
+
+const CONN_LIMIT_TTL = 10 * 60 * 1000;
+
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) DeepNode/1.0';
+
+export function withoutCredentials(headers) {
+  return Object.fromEntries(
+    Object.entries(headers || {}).filter(([k]) => !/^(cookie|authorization)$/i.test(k))
+  );
+}
 
 export class DownloadEngine extends EventEmitter {
   constructor(item, options = {}) {
@@ -120,8 +186,12 @@ export class DownloadEngine extends EventEmitter {
     this.segments.forEach((s) => {
       let onDisk = 0;
       try { onDisk = fs.statSync(s.tempFilePath).size; } catch (e) { onDisk = 0; }
+      // Parça olması gerekenden BÜYÜKSE içine fazladan veri karışmıştır; hangi
+      // baytın yanlış olduğu bilinemez. Kırpmak dosyayı sessizce bozuk
+      // tamamlıyordu — yalnız bu parçayı baştan indir.
       if (s.total > 0 && onDisk > s.total) {
-        try { fs.truncateSync(s.tempFilePath, s.total); onDisk = s.total; } catch (e) { onDisk = s.total; }
+        try { fs.truncateSync(s.tempFilePath, 0); } catch (e) { /* attemptSegment yeniden dener */ }
+        onDisk = 0;
       }
       s.downloaded = onDisk;
       s.completed = s.total > 0 ? onDisk >= s.total : Boolean(s.completed);
@@ -133,9 +203,12 @@ export class DownloadEngine extends EventEmitter {
     this.speed = 0;
     this.eta = 0;
     this.checksum = item.checksum || null;
+    this.errorMsg = item.errorMsg || null; // hata sebebi yeniden açılışta da görünsün
     this.virusAlert = Boolean(item.virusAlert);
 
     this.activeRequests = [];
+    this._writers = new Set(); // henüz kapanmamış parça dosyası yazıcıları
+    this._limiter = new RateLimiter(() => this.getEffectiveSpeedLimitKbps() * 1024);
     this.intervalTimer = null;
     this.lastDownloadedBytes = 0;
     this.lastSpeedCheck = Date.now();
@@ -176,25 +249,9 @@ export class DownloadEngine extends EventEmitter {
   }
 
   static filenameFromResponse(res, urlStr, fallbackUrl) {
-    let filename = '';
-    const cd = res.headers['content-disposition'];
-    if (cd) {
-      // RFC 5987 (filename*=UTF-8''...) ve düz filename="..." biçimlerini karşılar
-      const match = cd.match(/filename\*?=['"]?(?:UTF-8''|")?([^'";]+)/i);
-      if (match && match[1]) {
-        try {
-          filename = decodeURIComponent(match[1]);
-        } catch (e) {
-          filename = match[1];
-        }
-      }
-    }
-    if (!filename) {
-      try { filename = path.basename(new URL(urlStr).pathname); } catch (e) { filename = ''; }
-    }
-    if (!filename) {
-      try { filename = path.basename(new URL(fallbackUrl).pathname); } catch (e) { filename = ''; }
-    }
+    const filename = filenameFromContentDisposition(res.headers['content-disposition'])
+      || filenameFromUrl(urlStr)
+      || filenameFromUrl(fallbackUrl);
     // Sunucudan gelen ad yol bileşeni ("../") içerebilir — indirme klasörünün
     // dışına yazılmasını engellemek için daima temizlenir.
     return safeName(filename, 'downloaded_file');
@@ -202,8 +259,7 @@ export class DownloadEngine extends EventEmitter {
 
   static async inspectUrl(downloadUrl, extraHeaders = {}) {
     const fallback = () => {
-      let filename = 'downloaded_file';
-      try { filename = safeName(path.basename(new URL(downloadUrl).pathname), 'downloaded_file'); } catch (e) { /* geçersiz URL */ }
+      const filename = safeName(filenameFromUrl(downloadUrl), 'downloaded_file');
       return {
         url: downloadUrl,
         finalUrl: downloadUrl,
@@ -312,6 +368,13 @@ export class DownloadEngine extends EventEmitter {
     this.emit('status-change', { id: this.id, status: this.status });
 
     try {
+      // Önceki çalışmanın diske yazması bitmeden parça boyutlarını ölçme: hemen
+      // ardından gelen gecikmiş yazma parçayı kaydırıp dosyayı bozuyordu.
+      this.abortRequests();
+      if (this._writers.size > 0) {
+        await this.writersSettled();
+        if (epoch !== this._epoch) return;
+      }
       this.ensureTempDir();
       // If total size unknown or segments not set up, initialize
       if (this.totalSize === 0 || this.segments.length === 0) {
@@ -350,7 +413,7 @@ export class DownloadEngine extends EventEmitter {
 
       // Launch segment downloads concurrently
       try {
-        await Promise.all(this.segments.map((segment) => this.downloadSegment(segment, epoch)));
+        await this.runSegments(epoch);
       } catch (err) {
         // Sunucu Range'i yok sayıyorsa çok parçalı indirme bozuk dosya üretir —
         // tek bağlantıya düşüp baştan indir (yavaş ama DOĞRU sonuç).
@@ -361,8 +424,9 @@ export class DownloadEngine extends EventEmitter {
           // epoch kontrolünden dönsün — yoksa silinen temp klasöre yeniden
           // yazar ve downloadedBytes sayacını bozarlardı.
           epoch = ++this._epoch;
-          this.activeRequests.forEach((ctl) => { try { ctl.destroy(); } catch (e) { /* kapalı */ } });
-          this.activeRequests = [];
+          this.abortRequests();
+          await this.writersSettled();
+          if (epoch !== this._epoch || this.status !== 'downloading') return;
           try { fs.rmSync(this.tempDir, { recursive: true, force: true }); } catch (e) { /* yoktu */ }
           this.ensureTempDir();
           this.segments = [{
@@ -398,18 +462,93 @@ export class DownloadEngine extends EventEmitter {
       // 'merging'de takılı kalmamalı (indirme ne duraklatılabilir ne silinebilirdi).
       if (epoch === this._epoch && (this.status === 'downloading' || this.status === 'merging')) {
         this.status = 'error';
-        this.errorMsg = err.message;
+        // Birden çok adrese (IPv4+IPv6) bağlanamayınca Node'un hatası boş metinlidir
+        this.errorMsg = err.message || err.code || 'Network error';
         this.stopSpeedTracker();
-        this.emit('error', { id: this.id, error: err.message });
+        this.abortRequests(); // diğer parçaların bağlantıları boşa açık kalmasın
+        this.emit('error', { id: this.id, error: this.errorMsg });
       }
     }
   }
 
+  abortRequests() {
+    const list = this.activeRequests;
+    this.activeRequests = [];
+    list.forEach((ctl) => { try { ctl.destroy(); } catch (e) { /* istek zaten kapalı */ } });
+  }
+
+  // Açık parça yazıcıları kapanana kadar bekler (normalde birkaç ms).
+  async writersSettled(timeoutMs = 15000) {
+    if (this._writers.size === 0) return;
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Disk is not responding (previous write still pending)')), timeoutMs);
+    });
+    try {
+      await Promise.race([Promise.all([...this._writers]), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Parçaları bağlantı havuzuyla indirir. Bazı sunucular IP başına bağlantı sayısını
+  // sınırlar (ör. 8 isteğin 6'sına 429). Eskiden reddedilen TEK parça, diğerleri
+  // sorunsuz inerken bile tüm indirmeyi ~30 sn'de hataya düşürüyordu (GitHub #2).
+  // Artık reddedilen parça kuyruğa döner ve havuz, sunucunun kabul ettiği sayıya
+  // küçülür. Her küçülme sınırı azalttığı için döngü sonludur: tek bağlantı da
+  // reddedilirse normal yeniden deneme / hata yolu çalışır.
+  runSegments(epoch) {
+    const queue = this.segments.filter((s) => !s.completed);
+    // Öğrenilen sınır kısa süre hatırlanır: geçici bir yoğunluk (503) indirmeyi
+    // uygulama kapanana dek tek bağlantıya mahkûm etmesin.
+    const known = this._connLimitAt && Date.now() - this._connLimitAt < CONN_LIMIT_TTL ? this._connLimit : 0;
+    let limit = Math.max(1, Math.min(queue.length, known || queue.length));
+    let active = 0;
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      const finish = (fn, value) => {
+        if (finished) return;
+        finished = true;
+        fn(value);
+      };
+      const pump = () => {
+        if (finished) return;
+        if (epoch !== this._epoch || this.status !== 'downloading') return finish(resolve);
+        if (queue.length === 0 && active === 0) return finish(resolve);
+        while (active < limit && queue.length > 0) {
+          const segment = queue.shift();
+          active++;
+          this.downloadSegment(segment, epoch, () => active > 1).then(() => {
+            active--;
+            pump();
+          }, (err) => {
+            active--;
+            if (err && err.code === 'CONN_LIMIT') {
+              limit = Math.max(1, Math.min(limit, active));
+              this._connLimit = limit; // hemen duraklat/devam ettirde yeniden zorlama
+              this._connLimitAt = Date.now();
+              queue.unshift(segment);
+              pump();
+            } else {
+              finish(reject, err);
+            }
+          });
+        }
+      };
+      pump();
+    });
+  }
+
   // Retries a segment on network errors / premature stream close, resuming from
   // the bytes already written to disk (auto reconnect).
-  async downloadSegment(segment, epoch) {
+  async downloadSegment(segment, epoch, othersActive = () => false) {
     let lastError = null;
+    let limitHits = 0;
     const maxRetries = maxSegmentRetries();
+    const sizeOnDisk = () => {
+      try { return fs.statSync(segment.tempFilePath).size; } catch (e) { return 0; }
+    };
+    let best = sizeOnDisk();
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       if (epoch !== this._epoch || this.status !== 'downloading') return;
@@ -432,14 +571,42 @@ export class DownloadEngine extends EventEmitter {
         // start() bunu yakalayıp tek parçalı indirmeye düşecek.
         if (err && err.code === 'RANGE_NOT_HONORED') throw err;
 
+        // Bağlantı koptu ama arada veri indi: hat çalışıyor, deneme hakkını yenile.
+        // Eskiden hak parçanın TÜM ömrü boyunca sayılıyordu; bağlantıyı belli
+        // aralıkla kesen sunucularda büyük dosyalar hiçbir zaman bitemiyordu.
+        const size = sizeOnDisk();
+        if (size - best >= MIN_PROGRESS_BYTES) {
+          best = size;
+          attempt = 0;
+          limitHits = 0;
+        }
+
+        const refused = err && (err.statusCode === 429 || err.statusCode === 503);
+        // Diğer bağlantılar çalışırken reddedildik: bir kez kısa bekle (yeni biten
+        // parçanın bağlantısı sunucuda henüz kapanmamış olabilir), sonra yeri bırak.
+        if (refused && othersActive()) {
+          if (++limitHits > 1) throw Object.assign(err, { code: 'CONN_LIMIT' });
+          await new Promise((r) => setTimeout(r, 1000));
+          attempt--; // deneme hakkından düşme
+          continue;
+        }
+
         if (attempt < maxRetries) {
-          const waitMs = Math.min(15000, 1000 * Math.pow(2, attempt)); // 1s,2s,4s,8s,15s
+          // 429/503'te sunucunun istediği kadar (yoksa daha uzun) bekle: 5s,10s,20s,40s,60s
+          const waitMs = refused
+            ? Math.min(120000, Math.max(err.retryAfterMs || 0, Math.min(60000, 5000 * Math.pow(2, attempt))))
+            : Math.min(15000, 1000 * Math.pow(2, attempt)); // 1s,2s,4s,8s,15s
           this.emit('retry', { id: this.id, segmentId: segment.id, attempt: attempt + 1, error: err.message });
           await new Promise((r) => setTimeout(r, waitMs));
         }
       }
     }
 
+    // Bu parça tükendi ama diğerleri hâlâ iniyor: fazla bağlantıyı 429 yerine
+    // kopararak reddeden sunucular için de tüm indirmeyi düşürme, yeri bırak.
+    if (lastError && isOverloadError(lastError) && othersActive()) {
+      throw Object.assign(lastError, { code: 'CONN_LIMIT' });
+    }
     throw lastError || new Error('Could not download segment');
   }
 
@@ -447,7 +614,10 @@ export class DownloadEngine extends EventEmitter {
     // Always resume from what is actually on disk
     let onDisk = 0;
     try { onDisk = fs.statSync(segment.tempFilePath).size; } catch (e) { onDisk = 0; }
-    if (segment.total > 0 && onDisk > segment.total) onDisk = segment.total;
+    if (segment.total > 0 && onDisk > segment.total) { // bkz. constructor: fazlalık = karışmış veri
+      try { fs.truncateSync(segment.tempFilePath, 0); } catch (e) { throw new Error(`Could not reset part file: ${e.message}`); }
+      onDisk = 0;
+    }
     segment.downloaded = onDisk;
 
     // Toplam sayacı parçalardan YENİDEN türet. Eskiden `downloadedBytes` yalnız
@@ -488,6 +658,7 @@ export class DownloadEngine extends EventEmitter {
         agentFactory: (u) => proxyAgent(u),
         authFor: (u) => authHeaderFor(u),
         timeoutMs: connectionTimeoutMs(),
+        isPaused: isHeld, // hız sınırı/disk beklerken okunmayan akış "zaman aşımı" değildir
         controller
       }));
     } finally {
@@ -506,7 +677,10 @@ export class DownloadEngine extends EventEmitter {
       if (res.statusCode === 403 || res.statusCode === 410) {
         this.emit('link-expired', { id: this.id, referer: this.headers?.Referer || this.headers?.referer || this.referer });
       }
-      throw new Error(`Server responded with status code ${res.statusCode}`);
+      throw Object.assign(new Error(`Server responded with status code ${res.statusCode}`), {
+        statusCode: res.statusCode,
+        retryAfterMs: parseRetryAfterMs(res.headers['retry-after'])
+      });
     }
 
     // Sunucu Range istediğimiz halde 206 yerine 200 döndüyse aralığı YOK SAYMIŞ
@@ -534,30 +708,38 @@ export class DownloadEngine extends EventEmitter {
       const writeStream = fs.createWriteStream(segment.tempFilePath, {
         flags: segment.downloaded > 0 ? 'a' : 'w'
       });
+      let writeError = null;
+      const closed = new Promise((done) => writeStream.once('close', done));
+      this._writers.add(closed);
+      closed.then(() => this._writers.delete(closed));
 
-      GLOBAL_BW.active.add(res);
-      const unregister = () => {
-        GLOBAL_BW.active.delete(res);
-        GLOBAL_BW.paused.delete(res);
-        DRAIN_PAUSED.delete(res);
-        const idx = this.activeRequests.indexOf(controller);
-        if (idx !== -1) this.activeRequests.splice(idx, 1);
-      };
+      GLOBAL_LIMITER.add(res);
+      this._limiter.add(res);
 
+      // Sonuç ancak dosya GERÇEKTEN kapanınca bildirilir: yeniden deneme veya
+      // yeniden başlatma, kaldığı yeri diskteki boyuttan okuduğu için yarım kalmış
+      // bir yazma parçayı kaydırırdı. İnen veri de atılmaz, diske yazılır.
       let settled = false;
-      const fail = (err) => {
+      const settle = (err) => {
         if (settled) return;
         settled = true;
-        unregister();
-        try { writeStream.destroy(); } catch (e) { /* zaten kapalı */ }
-        reject(err);
+        GLOBAL_LIMITER.remove(res);
+        this._limiter.remove(res);
+        HOLDS.delete(res);
+        const idx = this.activeRequests.indexOf(controller);
+        if (idx !== -1) this.activeRequests.splice(idx, 1);
+        closed.then(() => {
+          const failure = err || writeError;
+          if (failure) reject(failure); else resolve();
+        });
+        if (!writeStream.destroyed) writeStream.end();
+        if (err) controller.destroy();
       };
 
       res.on('data', (chunk) => {
+        if (settled) return;
         if (epoch !== this._epoch || this.status !== 'downloading') {
-          unregister();
-          controller.destroy();
-          try { writeStream.end(); } catch (e) { /* zaten kapalı */ }
+          settle(new Error('Download stopped')); // hata değil: downloadSegment kuşak kontrolünden döner
           return;
         }
 
@@ -577,62 +759,26 @@ export class DownloadEngine extends EventEmitter {
         // GERİ BASINÇ: disk ağdan yavaşsa (USB/ağ sürücüsü, antivirüs taraması,
         // 8 paralel bağlantı) `write()` false döner. Eskiden dönüş değeri yok
         // sayıldığı için yazma kuyruğu bellekte yüzlerce MB'a çıkabiliyordu.
-        if (data.length > 0 && !writeStream.write(data) && !DRAIN_PAUSED.has(res)) {
-          DRAIN_PAUSED.add(res);
-          try { res.pause(); } catch (e) { /* akış kapanmış */ }
-          writeStream.once('drain', () => {
-            DRAIN_PAUSED.delete(res);
-            // Hız sınırlayıcı da duraklattıysa devam ettirmeyi ONA bırak
-            if (!GLOBAL_BW.paused.has(res) && !settled &&
-                epoch === this._epoch && this.status === 'downloading') {
-              try { res.resume(); } catch (e) { /* akış kapanmış */ }
-            }
-          });
+        if (data.length > 0 && !writeStream.write(data)) {
+          hold(res, 'disk');
+          writeStream.once('drain', () => unhold(res, 'disk'));
         }
 
-        bwConsume(data.length, res);
-        this.engineConsume(data.length, res);
+        GLOBAL_LIMITER.consume(data.length, res);
+        this._limiter.consume(data.length, res);
 
         // Segment doldu: sunucu göndermeye devam etse de bağlantıyı bırak
         if (reachedEnd) {
-          segment.completed = true;
-          if (!settled) {
-            settled = true;
-            unregister();
-            controller.destroy();
-            writeStream.end(() => resolve());
-          }
+          settle();
+          controller.destroy();
         }
       });
 
-      res.on('end', () => {
-        if (settled) return;
-        unregister();
-        writeStream.end(() => {
-          if (settled) return;
-          settled = true;
-          // Boyut baştan bilinmiyordu (chunked yanıt): gövde normal bittiğinde
-          // segmenti tamamlandı say. Aksi halde indirme "incomplete" hatasıyla
-          // hiçbir zaman bitemiyordu.
-          if (segment.total === 0) segment.completed = true;
-          resolve();
-        });
-      });
-
-      res.on('aborted', () => fail(new Error('Connection lost (aborted)')));
-      res.on('error', (err) => {
-        // Kullanıcı duraklattıysa bu bir hata değil
-        if (epoch !== this._epoch || this.status !== 'downloading') {
-          if (settled) return;
-          settled = true;
-          unregister();
-          try { writeStream.end(); } catch (e) { /* zaten kapalı */ }
-          resolve();
-          return;
-        }
-        fail(err);
-      });
-      writeStream.on('error', (err) => fail(err));
+      res.on('end', () => settle());
+      res.on('aborted', () => settle(new Error('Connection lost (aborted)')));
+      res.on('error', (err) => settle(err));
+      res.on('close', () => settle(new Error('Connection lost (closed)')));
+      writeStream.on('error', (err) => { writeError = err; settle(err); });
     });
   }
 
@@ -787,10 +933,7 @@ export class DownloadEngine extends EventEmitter {
     this.speed = 0;
     this.eta = 0;
 
-    this.activeRequests.forEach((ctl) => {
-      try { ctl.destroy(); } catch (e) { /* istek zaten kapalı */ }
-    });
-    this.activeRequests = [];
+    this.abortRequests();
     this.stopSpeedTracker();
 
     this.emit('status-change', { id: this.id, status: this.status });
@@ -803,10 +946,7 @@ export class DownloadEngine extends EventEmitter {
     this.speed = 0;
     this.eta = 0;
 
-    this.activeRequests.forEach((ctl) => {
-      try { ctl.destroy(); } catch (e) { /* istek zaten kapalı */ }
-    });
-    this.activeRequests = [];
+    this.abortRequests();
     this.stopSpeedTracker();
 
     this.emit('status-change', { id: this.id, status: this.status });
@@ -820,6 +960,12 @@ export class DownloadEngine extends EventEmitter {
       } catch (e) {
         console.error('Failed to remove temp dir:', e.message);
       }
+    }
+    // Kapanmakta olan yazıcılar klasörü geri oluşturmuş/kilitlemiş olabilir
+    if (this._writers.size > 0) {
+      this.writersSettled().catch(() => {}).then(() => {
+        try { fs.rmSync(this.tempDir, { recursive: true, force: true }); } catch (e) { /* bir sonraki temizlikte */ }
+      });
     }
     if (this._ownsSavePath && this.status !== 'completed' && this.savePath && fs.existsSync(this.savePath)) {
       try {
@@ -892,51 +1038,9 @@ export class DownloadEngine extends EventEmitter {
     return 0;
   }
 
-  engineConsume(bytes, res) {
-    const limitKbps = this.getEffectiveSpeedLimitKbps();
-    if (!limitKbps || limitKbps <= 0) return;
-    const limit = limitKbps * 1024;
-    const now = Date.now();
-    if (!this._bw) {
-      this._bw = { bytes: 0, windowStart: now, paused: new Set(), timer: null };
-    }
-    const bw = this._bw;
-    if (now - bw.windowStart >= 1000) {
-      bw.bytes = Math.max(0, bw.bytes - limit);
-      bw.windowStart = now;
-      bw.paused.forEach((s) => { try { s.resume(); } catch (e) {} });
-      bw.paused.clear();
-    }
-    bw.bytes += bytes;
-    if (bw.bytes >= limit) {
-      if (!bw.paused.has(res)) {
-        try { res.pause(); } catch (e) {}
-        bw.paused.add(res);
-      }
-      if (!bw.timer) {
-        const delay = Math.max(5, 1000 - (now - bw.windowStart) + 5);
-        bw.timer = setTimeout(() => {
-          bw.timer = null;
-          const curLimit = this.getEffectiveSpeedLimitKbps();
-          bw.bytes = Math.max(0, bw.bytes - (curLimit * 1024));
-          bw.windowStart = Date.now();
-          bw.paused.forEach((s) => { try { s.resume(); } catch (e) {} });
-          bw.paused.clear();
-        }, delay);
-      }
-    }
-  }
-
   setSpeedLimit(kbps) {
     this.speedLimitKbps = Math.max(0, parseInt(kbps, 10) || 0);
-    if (this._bw && this._bw.paused) {
-      this._bw.paused.forEach((s) => { try { s.resume(); } catch (e) {} });
-      this._bw.paused.clear();
-      if (this._bw.timer) {
-        clearTimeout(this._bw.timer);
-        this._bw.timer = null;
-      }
-    }
+    this._limiter.reset(); // yeni sınır hemen uygulansın
     this.emit('meta');
   }
 
@@ -969,6 +1073,8 @@ export class DownloadEngine extends EventEmitter {
       // Arayüzdeki "Özellikler" penceresi hata sebebini gösterebilsin
       // (VideoDownloader zaten gönderiyordu, dosya motoru göndermiyordu).
       errorMsg: this.errorMsg || undefined,
+      errorKind: this.status === 'error' ? classifyError(this.errorMsg) : null,
+      retryAt: this.retryAt || null, // otomatik yeniden deneme zamanı (QueueManager)
       // Alan her zaman boolean gönderilir: onay sonrası yayınlanan tam anlık
       // görüntüde alan hiç yoksa istemci eski `preflight: true` değerini korur
       // ve indirme ana listede kalıcı olarak gizli kalırdı.
@@ -988,8 +1094,11 @@ export class DownloadEngine extends EventEmitter {
     if (opts.secrets) {
       // Kalıcı kayıt: uygulama yeniden başladığında oturum korumalı linkler
       // kaldığı yerden devam edebilsin diye başlıklar ve çözülen adres saklanır.
-      snap.headers = this.headers;
+      // Biten indirmede oturum çerezlerine gerek kalmaz: diskte düz metin tutma.
+      snap.headers = this.status === 'completed' ? withoutCredentials(this.headers) : this.headers;
       snap.resolvedUrl = this.resolvedUrl || undefined;
+      // Kullanıcı durdurmadan yarım kaldı: sonraki açılışta kendiliğinden sürsün
+      snap.interrupted = this.interrupted || Boolean(this.retryAt) || undefined;
     }
 
     return snap;

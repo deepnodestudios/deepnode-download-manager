@@ -3,6 +3,7 @@
 
 const strings = {
   en: {
+    err_server_start: 'The local server could not start ({msg}).\n\nAnother application may be using the required ports. Close the app and open it again.',
     dlg_select_folder_title: 'Select Download Folder',
     dlg_select_folder_btn: 'Select Folder',
     add_win_title: 'Add Download - DeepNode Download Manager',
@@ -22,6 +23,7 @@ const strings = {
     tray_quit: 'Quit'
   },
   tr: {
+    err_server_start: 'Yerel sunucu başlatılamadı ({msg}).\n\nBaşka bir uygulama gerekli portları kullanıyor olabilir. Uygulamayı kapatıp yeniden açmayı deneyin.',
     dlg_select_folder_title: 'Kaydetme Klasörünü Seçin',
     dlg_select_folder_btn: 'Klasör Seç',
     add_win_title: 'İndirmeyi Ekle - DeepNode Download Manager',
@@ -41,6 +43,7 @@ const strings = {
     tray_quit: 'Çıkış'
   },
   es: {
+    err_server_start: 'No se pudo iniciar el servidor local ({msg}).\n\nEs posible que otra aplicación esté usando los puertos necesarios. Cierra la aplicación y vuelve a abrirla.',
     dlg_select_folder_title: 'Seleccionar carpeta de descargas',
     dlg_select_folder_btn: 'Seleccionar carpeta',
     add_win_title: 'Añadir descarga - DeepNode Download Manager',
@@ -60,6 +63,7 @@ const strings = {
     tray_quit: 'Salir'
   },
   'pt-BR': {
+    err_server_start: 'Não foi possível iniciar o servidor local ({msg}).\n\nOutro aplicativo pode estar usando as portas necessárias. Feche o aplicativo e abra-o novamente.',
     dlg_select_folder_title: 'Selecionar pasta de downloads',
     dlg_select_folder_btn: 'Selecionar pasta',
     add_win_title: 'Adicionar download - DeepNode Download Manager',
@@ -79,6 +83,7 @@ const strings = {
     tray_quit: 'Sair'
   },
   ru: {
+    err_server_start: 'Не удалось запустить локальный сервер ({msg}).\n\nВозможно, нужные порты заняты другим приложением. Закройте программу и откройте её снова.',
     dlg_select_folder_title: 'Выберите папку загрузки',
     dlg_select_folder_btn: 'Выбрать папку',
     add_win_title: 'Добавить загрузку - DeepNode Download Manager',
@@ -98,6 +103,7 @@ const strings = {
     tray_quit: 'Выход'
   },
   de: {
+    err_server_start: 'Der lokale Server konnte nicht gestartet werden ({msg}).\n\nMöglicherweise verwendet eine andere Anwendung die benötigten Ports. Schließen Sie die App und öffnen Sie sie erneut.',
     dlg_select_folder_title: 'Download-Ordner auswählen',
     dlg_select_folder_btn: 'Ordner auswählen',
     add_win_title: 'Download hinzufügen - DeepNode Download Manager',
@@ -117,6 +123,7 @@ const strings = {
     tray_quit: 'Beenden'
   },
   fr: {
+    err_server_start: 'Impossible de démarrer le serveur local ({msg}).\n\nUne autre application utilise peut-être les ports nécessaires. Fermez l’application puis rouvrez-la.',
     dlg_select_folder_title: 'Sélectionner le dossier de téléchargement',
     dlg_select_folder_btn: 'Sélectionner le dossier',
     add_win_title: 'Ajouter un téléchargement - DeepNode Download Manager',
@@ -136,6 +143,7 @@ const strings = {
     tray_quit: 'Quitter'
   },
   'zh-CN': {
+    err_server_start: '无法启动本地服务器（{msg}）。\n\n其他应用可能正在使用所需端口。请关闭应用后重新打开。',
     dlg_select_folder_title: '选择下载文件夹',
     dlg_select_folder_btn: '选择文件夹',
     add_win_title: '添加下载 - DeepNode Download Manager',
@@ -155,6 +163,7 @@ const strings = {
     tray_quit: '退出'
   },
   ar: {
+    err_server_start: 'تعذّر بدء الخادم المحلي ({msg}).\n\nقد يكون تطبيق آخر يستخدم المنافذ المطلوبة. أغلق التطبيق وافتحه من جديد.',
     dlg_select_folder_title: 'اختر مجلد التنزيل',
     dlg_select_folder_btn: 'اختيار المجلد',
     add_win_title: 'إضافة تنزيل - DeepNode Download Manager',
@@ -174,6 +183,7 @@ const strings = {
     tray_quit: 'خروج'
   },
   hi: {
+    err_server_start: 'स्थानीय सर्वर शुरू नहीं हो सका ({msg})।\n\nहो सकता है कोई अन्य ऐप आवश्यक पोर्ट का उपयोग कर रहा हो। ऐप बंद करके दोबारा खोलें।',
     dlg_select_folder_title: 'डाउनलोड फ़ोल्डर चुनें',
     dlg_select_folder_btn: 'फ़ोल्डर चुनें',
     add_win_title: 'डाउनलोड जोड़ें - DeepNode Download Manager',
@@ -193,6 +203,7 @@ const strings = {
     tray_quit: 'बाहर निकलें'
   },
   id: {
+    err_server_start: 'Server lokal tidak dapat dimulai ({msg}).\n\nAplikasi lain mungkin menggunakan port yang diperlukan. Tutup aplikasi lalu buka kembali.',
     dlg_select_folder_title: 'Pilih Folder Unduhan',
     dlg_select_folder_btn: 'Pilih Folder',
     add_win_title: 'Tambah Unduhan - DeepNode Download Manager',
@@ -212,6 +223,7 @@ const strings = {
     tray_quit: 'Keluar'
   },
   vi: {
+    err_server_start: 'Không thể khởi động máy chủ cục bộ ({msg}).\n\nCó thể ứng dụng khác đang dùng các cổng cần thiết. Hãy đóng ứng dụng rồi mở lại.',
     dlg_select_folder_title: 'Chọn thư mục tải xuống',
     dlg_select_folder_btn: 'Chọn thư mục',
     add_win_title: 'Thêm tải xuống - DeepNode Download Manager',
@@ -231,6 +243,7 @@ const strings = {
     tray_quit: 'Thoát'
   },
   ja: {
+    err_server_start: 'ローカルサーバーを起動できませんでした ({msg})。\n\n他のアプリが必要なポートを使用している可能性があります。アプリを閉じて再度開いてください。',
     dlg_select_folder_title: 'ダウンロードフォルダーを選択',
     dlg_select_folder_btn: 'フォルダーを選択',
     add_win_title: 'ダウンロードを追加 - DeepNode Download Manager',
@@ -250,6 +263,7 @@ const strings = {
     tray_quit: '終了'
   },
   ko: {
+    err_server_start: '로컬 서버를 시작할 수 없습니다({msg}).\n\n다른 앱이 필요한 포트를 사용 중일 수 있습니다. 앱을 닫았다가 다시 여세요.',
     dlg_select_folder_title: '다운로드 폴더 선택',
     dlg_select_folder_btn: '폴더 선택',
     add_win_title: '다운로드 추가 - DeepNode Download Manager',

@@ -12,9 +12,10 @@ import SettingsModal from './components/SettingsModal';
 import SchedulerModal from './components/SchedulerModal';
 import BatchDownloadModal from './components/BatchDownloadModal';
 import AboutModal from './components/AboutModal';
+import ClearListModal from './components/ClearListModal';
 import UpdateModal from './components/UpdateModal';
-import { I18nProvider, translate, resolveLanguage } from './i18n';
-import { closeWindow, bringToFront, openExternal } from './native';
+import { I18nProvider, translate, resolveLanguage, errorText } from './i18n';
+import { closeWindow, bringToFront, openExternal, copyText } from './native';
 import { setAnonymousUser, setTelemetryEnabled } from './sentry';
 import { ListOrdered } from 'lucide-react';
 
@@ -37,6 +38,7 @@ export default function App() {
     const [initialRefererForAdd, setInitialRefererForAdd] = useState('');
     const [initialIsVideoForAdd, setInitialIsVideoForAdd] = useState(false);
     const [initialFilenameForAdd, setInitialFilenameForAdd] = useState('');
+  const [canSendToBrowser, setCanSendToBrowser] = useState(false); // tarayıcıdan yakalandı: geri verilebilir
   const [isSnifferModalOpen, setIsSnifferModalOpen] = useState(false);
   const [isSchedulerModalOpen, setIsSchedulerModalOpen] = useState(false);
   const [isBatchModalOpen, setIsBatchModalOpen] = useState(false);
@@ -44,6 +46,7 @@ export default function App() {
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const importInputRef = useRef(null);
   const [isAboutModalOpen, setIsAboutModalOpen] = useState(false);
+  const [isClearModalOpen, setIsClearModalOpen] = useState(false);
   const [selectedDownloadForChunks, setSelectedDownloadForChunks] = useState(null);
   const [propertiesItem, setPropertiesItem] = useState(null);
   const [renameTarget, setRenameTarget] = useState(null); // yeniden adlandırılacak indirme
@@ -107,6 +110,7 @@ export default function App() {
       if (fnParam) {
         setInitialFilenameForAdd(fnParam);
       }
+      setCanSendToBrowser(params.get('browser') === '1');
       setIsAddModalOpen(true);
     }
 
@@ -228,7 +232,7 @@ export default function App() {
         } else if (type === 'ERROR') {
           setDownloads(prev => prev.map(item => {
             if (item.id === payload.id) {
-              return { ...item, status: 'error', errorMsg: payload.error };
+              return { ...item, status: 'error', errorMsg: payload.error, errorKind: payload.errorKind, retryAt: payload.retryAt };
             }
             return item;
           }));
@@ -263,6 +267,9 @@ export default function App() {
           });
         } else if (type === 'DOWNLOAD_DELETED') {
           setDownloads(prev => prev.filter(d => d.id !== payload.id));
+        } else if (type === 'DOWNLOADS_REMOVED') {
+          const removed = new Set(payload.ids);
+          setDownloads(prev => prev.filter(d => !removed.has(d.id)));
         } else if (type === 'PROMPT_ADD_DOWNLOAD') {
           if (payload && payload.url) {
             handleOpenAddModal(payload.url);
@@ -581,7 +588,7 @@ export default function App() {
       const res = await fetch(`/api/download/${item.id}/redownload`, { method: 'POST' });
       if (!res.ok) { const d = await res.json(); throw new Error(d.error); }
     } catch (err) {
-      alert(tt('alert_redownload_failed', { msg: err.message }));
+      alert(tt('alert_redownload_failed', { msg: errorText(tt, err.message) }));
     }
   };
 
@@ -611,7 +618,7 @@ export default function App() {
 
   const handleCopyUrl = async (item) => {
     try {
-      await navigator.clipboard.writeText(item.url || '');
+      await copyText(item.url || '');
     } catch (e) {
       window.prompt(tt('prompt_copy_url'), item.url || '');
     }
@@ -782,6 +789,7 @@ export default function App() {
             initialReferer={initialRefererForAdd}
             initialIsVideo={initialIsVideoForAdd}
             initialFilename={initialFilenameForAdd}
+            canSendToBrowser={canSendToBrowser}
             isStandalone={true}
           />
         </div>
@@ -793,7 +801,7 @@ export default function App() {
   // arka planda çalışmamalı.
   const listShortcutsDisabled = isAddModalOpen || isBatchModalOpen || isSettingsModalOpen ||
     isSnifferModalOpen || isSchedulerModalOpen || isNewQueueModalOpen || isAboutModalOpen ||
-    isUpdateModalOpen || !!selectedDownloadForChunks || !!propertiesItem || !!renameTarget ||
+    isUpdateModalOpen || isClearModalOpen || !!selectedDownloadForChunks || !!propertiesItem || !!renameTarget ||
     !!deleteTarget;
 
   return (
@@ -810,6 +818,7 @@ export default function App() {
           onOpenSnifferModal={() => setIsSnifferModalOpen(true)}
           onExportDownloads={handleExportDownloads}
           onImportDownloads={handleImportDownloads}
+          onOpenClearModal={() => setIsClearModalOpen(true)}
           onOpenSettingsModal={() => setIsSettingsModalOpen(true)}
           onOpenAboutModal={() => setIsAboutModalOpen(true)}
           onOpenDownloadRootDir={handleOpenDownloadRootDir}
@@ -1003,6 +1012,11 @@ export default function App() {
           </div>
         )}
 
+        <ClearListModal
+          isOpen={isClearModalOpen}
+          onClose={() => setIsClearModalOpen(false)}
+        />
+
         <AboutModal
           isOpen={isAboutModalOpen}
           onClose={() => setIsAboutModalOpen(false)}
@@ -1111,7 +1125,7 @@ export default function App() {
                     [tt('prop_type'), it.kind === 'video' ? tt('prop_type_video') : tt('prop_type_file')],
                     ...(it.quality ? [[tt('prop_quality'), it.quality]] : []),
                     ...(it.checksum && it.checksum !== 'N/A' ? [['SHA-256', it.checksum]] : []),
-                    ...(it.errorMsg ? [[tt('prop_error'), it.errorMsg]] : [])
+                    ...(it.errorMsg ? [[tt('prop_error'), it.errorKind ? `${errorText(tt, it.errorMsg, it.errorKind)} — ${it.errorMsg}` : errorText(tt, it.errorMsg)]] : [])
                   ];
                   return (
                     <>

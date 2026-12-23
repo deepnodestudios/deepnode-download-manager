@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, Globe, Search, Download, CheckSquare, Square, Video, FileText, Music, Image, Archive, Package } from 'lucide-react';
-import { useT } from '../i18n';
+import { useT, queueLabel } from '../i18n';
 
 // Backend'deki LinkSniffer.FILE_TYPE_GROUPS anahtarlarıyla birebir aynı
 const FILE_TYPE_OPTIONS = [
@@ -238,7 +238,7 @@ export default function MediaSnifferModal({ isOpen, onClose, onAddBatch, queues 
                         style={{ width: 'auto', padding: '3px 8px', fontSize: '0.78rem' }}
                       >
                         {queues.map(q => (
-                          <option key={q.id} value={q.id}>{q.name}</option>
+                          <option key={q.id} value={q.id}>{queueLabel(t, q)}</option>
                         ))}
                       </select>
                     </div>

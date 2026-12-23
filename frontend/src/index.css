@@ -331,6 +331,7 @@ body {
   border: none;
   border-radius: 8px;
   background: transparent;
+  color: var(--text-main); /* yoksa düğmenin siyah varsayılanı koyu temada görünmüyor */
   font-family: inherit;
   font-size: 0.74rem;
   font-weight: 600;
@@ -449,50 +450,48 @@ body {
   background: var(--bg-hover);
 }
 
-/* ── Navbar Responsive Breakpoints ─────────────────────────── */
+/* ── Navbar sığdırma kademeleri ─────────────────────────────
+   Kademeyi Navbar.jsx ölçerek seçer (data-fit 0…5); her kademe öncekileri de içerir. */
 
-/* 1220px altı: Kuyruk ve zamanlayıcı butonlarının yazılarını gizle (yalnızca simgeler) */
-@media (max-width: 1220px) {
-  .top-navbar .seg-action .btn-label { display: none; }
-  .top-navbar .seg-action { padding: 0 8px; }
-  .top-navbar .seg-actions { gap: 1px; }
-}
+/* 1: boşluklar daralır, yazılar kalır */
+.top-navbar:is([data-fit="1"], [data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"]) .action-toolbar { gap: 4px; }
+.top-navbar:is([data-fit="1"], [data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"]) .btn-add,
+.top-navbar:is([data-fit="1"], [data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"]) .btn-batch,
+.top-navbar:is([data-fit="1"], [data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"]) .btn-sniff { padding-inline: 9px; }
+.top-navbar:is([data-fit="1"], [data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"]) .seg-action { padding: 0 7px; }
+.top-navbar:is([data-fit="1"], [data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"]) .toolbar-sep { margin-inline: 0; }
+.top-navbar:is([data-fit="1"], [data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"]) .tb-btn { width: 32px; }
 
-/* 1040px altı: Toplu İndirme ve Medya Yakalayıcı yazılarını gizle (yalnızca simgeler) */
-@media (max-width: 1040px) {
-  .top-navbar .btn-batch .btn-label,
-  .top-navbar .btn-sniff .btn-label { display: none; }
-  .top-navbar .btn-batch,
-  .top-navbar .btn-sniff { padding: 0 10px; }
-  .top-navbar .brand-sub { display: none; }
-  .nav-search-input { width: 130px; }
-}
+/* 2: kuyruk ve zamanlayıcı düğmelerinde yalnız simge */
+.top-navbar:is([data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"]) .seg-action .btn-label { display: none; }
+.top-navbar:is([data-fit="2"], [data-fit="3"], [data-fit="4"], [data-fit="5"]) .seg-actions { gap: 1px; }
 
-/* 880px altı: İndirme Ekle yazısını da gizle; tüm butonlar kompakt simge olur */
-@media (max-width: 880px) {
-  .top-navbar .btn-add .btn-label { display: none; }
-  .top-navbar .btn-add { padding: 0 9px; }
-  .nav-search-input { width: 110px; }
-  .top-navbar { gap: 8px; padding: 6px 12px; }
-}
+/* 3: Toplu İndirme ve Medya Yakalayıcı da simge olur, slogan gizlenir */
+.top-navbar:is([data-fit="3"], [data-fit="4"], [data-fit="5"]) .btn-batch .btn-label,
+.top-navbar:is([data-fit="3"], [data-fit="4"], [data-fit="5"]) .btn-sniff .btn-label,
+.top-navbar:is([data-fit="3"], [data-fit="4"], [data-fit="5"]) .brand-sub { display: none; }
+.top-navbar:is([data-fit="3"], [data-fit="4"], [data-fit="5"]) .nav-search-input { width: 130px; }
 
-/* 680px altı: Aşırı dar pencerede ayraçlar kalkar, tam kompakt */
-@media (max-width: 680px) {
-  .top-navbar .toolbar-sep { display: none; }
-  .top-navbar .seg-divider { display: none; }
-  .top-navbar { gap: 4px; padding: 6px 8px; }
-  .top-navbar .btn-add,
-  .top-navbar .btn-batch,
-  .top-navbar .btn-sniff { height: 32px; padding: 0 7px; border-radius: 8px; }
-  .top-navbar .seg-actions { height: 32px; padding: 2px; border-radius: 8px; }
-  .top-navbar .seg-action { height: 26px; padding: 0 6px; border-radius: 6px; }
-  .tb-btn { width: 30px; height: 30px; border-radius: 8px; }
-  .nav-search-box { height: 32px; padding: 0 7px; gap: 6px; }
-  .nav-search-input { width: 90px; font-size: 0.76rem; }
-  .brand-icon { width: 30px; height: 30px; padding: 4px; border-radius: 8px; }
-  .brand-title { font-size: 0.92rem; }
-  .brand-badge { font-size: 0.5rem; padding: 1px 5px; }
-}
+/* 4: İndirme Ekle de simge olur */
+.top-navbar:is([data-fit="4"], [data-fit="5"]) .btn-add .btn-label { display: none; }
+.top-navbar:is([data-fit="4"], [data-fit="5"]) .nav-search-input { width: 110px; }
+
+/* 5: çok dar pencere — ayraçlar kalkar, düğmeler küçülür */
+.top-navbar:is([data-fit="5"]) .toolbar-sep,
+.top-navbar:is([data-fit="5"]) .seg-divider { display: none; }
+.top-navbar[data-fit="5"] { gap: 4px; padding: 6px 8px; }
+.top-navbar:is([data-fit="5"]) .action-toolbar { gap: 2px; }
+.top-navbar:is([data-fit="5"]) .btn-add,
+.top-navbar:is([data-fit="5"]) .btn-batch,
+.top-navbar:is([data-fit="5"]) .btn-sniff { height: 32px; padding: 0 6px; border-radius: 8px; }
+.top-navbar:is([data-fit="5"]) .seg-actions { height: 32px; padding: 2px; border-radius: 8px; }
+.top-navbar:is([data-fit="5"]) .seg-action { height: 26px; padding: 0 5px; border-radius: 6px; }
+.top-navbar:is([data-fit="5"]) .tb-btn { width: 28px; height: 30px; border-radius: 8px; }
+.top-navbar:is([data-fit="5"]) .nav-search-box { height: 32px; padding: 0 7px; gap: 6px; }
+.top-navbar:is([data-fit="5"]) .nav-search-input { width: 90px; font-size: 0.76rem; }
+.top-navbar:is([data-fit="5"]) .brand-icon { width: 30px; height: 30px; padding: 4px; border-radius: 8px; }
+.top-navbar:is([data-fit="5"]) .brand-title { font-size: 0.92rem; }
+.top-navbar:is([data-fit="5"]) .brand-badge { font-size: 0.5rem; padding: 1px 5px; }
 
 /* ── Buttons ───────────────────────────────────────────────── */
 .btn {
@@ -631,6 +630,7 @@ body {
   gap: 16px;
   user-select: none;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .nav-section-title {
@@ -964,6 +964,9 @@ body {
   font-size: 0.72rem;
   color: var(--text-dark);
   font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cell-strong { font-weight: 600; color: var(--text-strong); }
 

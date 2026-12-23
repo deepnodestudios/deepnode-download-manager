@@ -57,6 +57,8 @@ function stripCredentialHeaders(headers) {
  *   - authFor           (url) => 'Basic ...' | null  (site girişi; her hop için)
  *   - timeoutMs         yanıt gelmezse zaman aşımı (her hop için ayrı)
  *   - maxRedirects      varsayılan 5
+ *   - isPaused          (res) => boolean  çağıran akışı bilerek durdurduysa sessizlik
+ *                       zaman aşımı sayılmaz (düşük hız sınırı, yavaş disk)
  *   - controller        { destroy(err) } — çağıran, o an uçuşta olan isteği iptal edebilir
  * @returns {Promise<{ res: http.IncomingMessage, finalUrl: string, redirected: boolean }>}
  *   Promise YALNIZCA 3xx OLMAYAN yanıt geldiğinde çözülür; gövde okunmamıştır.
@@ -69,6 +71,7 @@ export function requestFollowingRedirects(startUrl, opts = {}) {
     authFor,
     timeoutMs = 30000,
     maxRedirects = DEFAULT_MAX_REDIRECTS,
+    isPaused,
     controller
   } = opts;
 
@@ -118,6 +121,7 @@ export function requestFollowingRedirects(startUrl, opts = {}) {
       const agent = agentFactory ? agentFactory(urlObj) : undefined;
       if (agent) reqOpts.agent = agent;
 
+      let streamingRes = null;
       const req = moduleFor(urlObj).request(urlStr, reqOpts, (res) => {
         const status = res.statusCode || 0;
         const location = res.headers.location;
@@ -152,6 +156,7 @@ export function requestFollowingRedirects(startUrl, opts = {}) {
           return hop(nextUrl, hopsLeft - 1, nextHeaders);
         }
 
+        streamingRes = res;
         finish(resolve, { res, finalUrl: urlStr, redirected: urlStr !== startUrl });
       });
 
@@ -162,9 +167,11 @@ export function requestFollowingRedirects(startUrl, opts = {}) {
       if (timeoutMs > 0) {
         // NOT: `destroy()` hatasız çağrılırsa 'error' olayı GARANTİ değildir ve
         // Promise sonsuza dek askıda kalır — bu yüzden daima hata ile yıkılır.
-        req.setTimeout(timeoutMs, () => {
+        const armTimeout = () => req.setTimeout(timeoutMs, () => {
+          if (streamingRes && isPaused && isPaused(streamingRes)) return armTimeout();
           req.destroy(new Error(`Timeout (${Math.round(timeoutMs / 1000)}s no response)`));
         });
+        armTimeout();
       }
 
       req.end();

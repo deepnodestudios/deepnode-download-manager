@@ -60,6 +60,8 @@ export default function UpdateModal({ isOpen, onClose, updateData, currentVersio
           const msg = JSON.parse(evt.data);
           if (msg.type === 'UPDATE_PROGRESS' && msg.payload) {
             const p = msg.payload;
+            // Kurulum başlatılamadıysa pencere "kuruluyor"da kilitli kalmasın
+            if (p.error) setInstalling(false);
             setDlStatus(p.status);
             setDlProgress(p.progress || 0);
             if (p.error) {
@@ -112,7 +114,15 @@ export default function UpdateModal({ isOpen, onClose, updateData, currentVersio
   const triggerInstall = async () => {
     setInstalling(true);
     try {
-      await fetch('/api/update/install', { method: 'POST' });
+      const res = await fetch('/api/update/install', { method: 'POST' });
+      // 409: kurulum başka pencereden zaten başlatıldı — hata değil.
+      if (!res.ok && res.status !== 409) {
+        const data = await res.json().catch(() => ({}));
+        setInstalling(false);
+        setDlStatus('error');
+        setDlError(data.error || `HTTP ${res.status}`);
+        installTriggeredRef.current = false;
+      }
     } catch (e) {
       // Backend kapandığı için ağ kopması normaldir
     }

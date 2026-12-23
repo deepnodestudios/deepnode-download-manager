@@ -336,16 +336,26 @@ export function createUpdateRouter({ appVersion, broadcast, serverEvents, appOnl
     // --force-run: sessiz (/S) kurulum bitince uygulama yeniden açılsın. Bu
     // parametre olmadan NSIS sessiz modda uygulamayı başlatmaz ve kullanıcı
     // "yeniden başlatılacak" mesajından sonra kapalı bir uygulamayla kalırdı.
-    const installer = spawn(filePath, ['/S', '--force-run'], { detached: true, stdio: 'ignore', shell: false });
+    // Arayüz "kuruluyor"da kilitli kalmasın: hata durumunu yayınla, yeniden denenebilsin.
+    const installFailed = (err) => {
+      console.error('[Update] Failed to spawn installer:', err);
+      installing = false;
+      state = { status: 'error', progress: 0, file: null, error: `Installer could not be started: ${err.message}`, verified: false };
+      emit();
+    };
+    let installer;
+    try {
+      installer = spawn(filePath, ['/S', '--force-run'], { detached: true, stdio: 'ignore', shell: false });
+    } catch (err) { // bazı hata kodlarında (ör. antivirüs engeli) spawn SENKRON fırlatır
+      installFailed(err);
+      return;
+    }
     // Uygulamayı yalnız kurulum GERÇEKTEN başladıysa kapat. spawn hatasında
     // kapanmak kullanıcıyı kurulumsuz bırakıyordu.
     installer.once('spawn', () => {
       setTimeout(() => serverEvents.emit('quit-and-install'), 1500);
     });
-    installer.once('error', (spawnErr) => {
-      console.error('[Update] Failed to spawn installer:', spawnErr);
-      installing = false; // kullanıcı tekrar deneyebilsin
-    });
+    installer.once('error', installFailed);
     installer.unref();
   });
 

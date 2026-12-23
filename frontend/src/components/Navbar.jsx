@@ -1,9 +1,12 @@
 import React, { useLayoutEffect, useRef, useEffect } from 'react';
 import {
-  Plus, Play, Pause, Globe, FolderOpen, Settings, Info, Search, X, Clock, Layers, Download, Upload
+  Plus, Play, Pause, Globe, FolderOpen, Settings, Info, Search, X, Clock, Layers, Download, Upload, ListX
 } from 'lucide-react';
 import { useT } from '../i18n';
 import { openExternal } from '../native';
+
+// Üst çubuğun en dar hali (index.css'teki son data-fit kademesi)
+const MAX_FIT_LEVEL = 5;
 
 export default function Navbar({
   sidebarWidth,
@@ -16,6 +19,7 @@ export default function Navbar({
   onOpenSnifferModal,
   onExportDownloads,
   onImportDownloads,
+  onOpenClearModal,
   onOpenSettingsModal,
   onOpenAboutModal,
   onOpenDownloadRootDir,
@@ -26,6 +30,8 @@ export default function Navbar({
   searchInputRef
 }) {
   const { t } = useT();
+  const headerRef = useRef(null);
+  const toolbarRef = useRef(null);
   const rowRef = useRef(null);
   const subRef = useRef(null);
 
@@ -58,15 +64,39 @@ export default function Navbar({
       // rozetle aynı noktada bitmesi için (chars - 1) aralığa bölünür.
       if (chars > 1) sub.style.letterSpacing = ((targetW - w1) / (chars - 1)).toFixed(3) + 'px';
     };
-    fitTagline();
+    // Düğmeler sığmıyorsa logonun üstüne binmesin: gerçek genişlik ölçülür ve
+    // sığana kadar kademe kademe sıkıştırılır (index.css → .top-navbar[data-fit]).
+    // Sabit pencere genişliği yetmez; yazı uzunluğu dile göre çok değişiyor.
+    const fit = () => {
+      const header = headerRef.current;
+      const toolbar = toolbarRef.current;
+      if (!header || !toolbar) return;
+      for (let level = 0; level <= MAX_FIT_LEVEL; level++) {
+        header.dataset.fit = String(level);
+        if (level === 0) fitTagline();
+        const edges = [...toolbar.children].map((el) => el.getBoundingClientRect());
+        const needed = Math.max(...edges.map((r) => r.right)) - Math.min(...edges.map((r) => r.left));
+        if (needed <= toolbar.clientWidth + 0.5) break;
+      }
+    };
+    fit();
     // Web fontu geç yüklenirse ölçüm değişir — tekrar hesapla
     if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(fitTagline).catch(() => {});
+      document.fonts.ready.then(fit).catch(() => {});
     }
-  }, [t]);
+    let lastWidth = headerRef.current ? headerRef.current.clientWidth : 0;
+    const observer = new ResizeObserver(() => {
+      const width = headerRef.current ? headerRef.current.clientWidth : 0;
+      if (width === lastWidth) return; // yalnız yükseklik değişti
+      lastWidth = width;
+      fit();
+    });
+    if (headerRef.current) observer.observe(headerRef.current);
+    return () => observer.disconnect();
+  }, [t, isSearchOpen, Boolean(searchQuery)]);
 
   return (
-    <header className="top-navbar">
+    <header className="top-navbar" ref={headerRef}>
       <div className="brand-section">
         <div
           className="brand-clickable"
@@ -86,7 +116,7 @@ export default function Navbar({
         </div>
       </div>
 
-      <div className="action-toolbar">
+      <div className="action-toolbar" ref={toolbarRef}>
         <button className="btn-add" onClick={onOpenAddModal} title={`${t('nav_add')} (Insert)`}>
           <span className="btn-add-plus"><Plus size={15} /></span>
           <span className="btn-label">{t('nav_add')}</span>
@@ -200,6 +230,10 @@ export default function Navbar({
 
         <button className="tb-btn" onClick={onExportDownloads} title={t('nav_export') || 'İndirme Listesini Dışa Aktar (.txt)'}>
           <Download size={18} />
+        </button>
+
+        <button className="tb-btn" onClick={onOpenClearModal} title={t('clear_title')}>
+          <ListX size={18} />
         </button>
 
         <button className="tb-btn" onClick={onOpenDownloadRootDir} title={t('nav_open_download_folder')}>

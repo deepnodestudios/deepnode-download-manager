@@ -99,7 +99,11 @@ export const nativeImage = {
   })
 };
 
-export default { app, BrowserWindow, Tray, Menu, clipboard, Notification, ipcMain, dialog, shell, screen, nativeImage };
+export const net = { isOnline: () => true };
+export const powerMonitor = { on: noop };
+export const powerSaveBlocker = { start: () => 1, stop: noop };
+
+export default { app, BrowserWindow, Tray, Menu, clipboard, Notification, ipcMain, dialog, shell, screen, nativeImage, net, powerMonitor, powerSaveBlocker };
 export const __stub = { FakeBrowserWindow, handlers, appHandlers };
 `;
 

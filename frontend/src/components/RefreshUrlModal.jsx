@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { RefreshCw, X, Link, ExternalLink, Clipboard, AlertCircle, File, CheckCircle2 } from 'lucide-react';
-import { useT } from '../i18n';
+import { useT, errorText } from '../i18n';
 import { openExternal } from '../native';
 
 function fmtBytes(b) {
@@ -115,7 +115,7 @@ export default function RefreshUrlModal({ isOpen, onClose, download, onRefreshUr
                   <span>%{percent} {t('f_completed')}</span>
                   {download.status === 'error' && (
                     <span style={{ color: '#ef4444', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                      <AlertCircle size={11} /> {download.errorMsg || '403 / Süresi doldu'}
+                      <AlertCircle size={11} /> {errorText(t, download.errorMsg, download.errorKind) || t('st_error')}
                     </span>
                   )}
                 </div>

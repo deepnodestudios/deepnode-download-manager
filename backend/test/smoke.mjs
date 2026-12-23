@@ -298,8 +298,12 @@ async function run() {
 
     console.log('\nR5 — Çerez sızıntısı');
     check('API yanıtı çerez taşımıyor', goodDone && goodDone.headers === undefined);
-    const persisted = fs.readFileSync(path.join(home, '.deepnode', 'downloads.json'), 'utf8');
-    check('çerez diske yazılıyor (devam ettirme için gerekli)', persisted.includes('SESSIONID=supersecret'));
+    const readPersisted = () => fs.readFileSync(path.join(home, '.deepnode', 'downloads.json'), 'utf8');
+    check('biten indirmenin çerezi diskte kalmıyor', !readPersisted().includes('SESSIONID=supersecret'));
+    const held = await addDownload(`http://127.0.0.1:${ORIGIN_SRC}/good.zip`, { autoStart: false, headers: { Cookie: 'SESSIONID=yarimkalan' } });
+    await waitForStatus(held.json.id, ['paused']);
+    check('yarım indirmenin çerezi diske yazılıyor (devam ettirme için gerekli)', readPersisted().includes('SESSIONID=yarimkalan'));
+    await call(`/api/download/${held.json.id}?deleteFile=true`, { origin: APP_ORIGIN, method: 'DELETE' });
 
     console.log('\nR2 — Accept-Ranges yalanı');
     const liar = await addDownload(`http://127.0.0.1:${ORIGIN_SRC}/liar.zip`);

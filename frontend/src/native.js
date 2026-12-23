@@ -21,16 +21,30 @@ export async function popupDownloadMenu(items) {
   return b.popupDownloadMenu(items);
 }
 
-/** Yerel klasör seçme kutusu. Köprü yoksa null → çağıran /api/select-folder'a düşer. */
+/**
+ * Klasör seçtirir; seçilmezse null. Yerel kutu açılabildiyse sonucu kesindir:
+ * eskiden "İptal" de null döndüğü için ardından ikinci bir (PowerShell) kutu açılıyordu.
+ * Yedek uca yalnız yerel kutu hiç açılamadıysa düşülür.
+ */
 export async function selectFolder() {
   const b = bridge();
-  if (!b || !b.selectFolder) return null;
-  try {
-    return await b.selectFolder();
-  } catch (err) {
-    console.error('selectFolder failed:', err);
-    return null;
+  if (b && b.selectFolder) {
+    try {
+      return await b.selectFolder();
+    } catch (err) {
+      console.error('selectFolder failed:', err);
+    }
   }
+  const res = await fetch('/api/select-folder', { method: 'POST' });
+  const data = await res.json();
+  return (data && data.folderPath) || null;
+}
+
+/** Panoya metin yazar. Uygulamada pano izleyicisi bu kopyayı yeni link saymaz. */
+export async function copyText(text) {
+  const b = bridge();
+  if (b && b.copyText) { b.copyText(text); return; }
+  await navigator.clipboard.writeText(text);
 }
 
 /** Çerçevesiz standalone pencereyi kapatır. Köprü yoksa window.close() denenir. */

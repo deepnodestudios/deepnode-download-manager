@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Tray, Menu, clipboard, Notification, ipcMain, dialog, shell, screen, nativeImage } from 'electron';
+import { app, BrowserWindow, Tray, Menu, clipboard, Notification, ipcMain, dialog, shell, screen, nativeImage, net, powerMonitor, powerSaveBlocker } from 'electron';
 
 // Single-instance kilidi: Kaybeden ikinci süreç HEMEN sonlandırılır.
 // Statik ESM import yapılmaz; backend ve QueueManager yalnız kilidi ALAN süreçte başlatılır!
@@ -16,12 +16,12 @@ import { setLanguage, getLanguage, t as et } from './i18n.js';
 
 const { default: storageService } = await import('../backend/src/services/StorageService.js');
 const { initSentry, Sentry } = await import('../backend/src/sentry.js');
-const { serverEvents, shutdownAllDownloads } = await import('../backend/src/server.js');
+const { serverEvents, shutdownAllDownloads, retryAfterReconnect } = await import('../backend/src/server.js');
 
 // Initialize Sentry for Electron main process error & crash tracking
 initSentry({
   processName: 'electron-main',
-  appVersion: app.getVersion ? app.getVersion() : '1.6.8',
+  appVersion: app.getVersion ? app.getVersion() : '1.7.0',
   anonymousId: storageService.getAnonymousId()
 });
 
@@ -132,12 +132,8 @@ serverEvents.on('server-ready', (port) => {
 
 serverEvents.on('server-error', (err) => {
   if (serverReadyResolve) serverReadyResolve(backendPort);
-  dialog.showErrorBox(
-    'DeepNode Download Manager',
-    `Yerel sunucu başlatılamadı (${err.message}).\n\n` +
-    'Başka bir uygulama gerekli portları kullanıyor olabilir. ' +
-    'Uygulamayı kapatıp yeniden açmayı deneyin.'
-  );
+  try { setLanguage(storageService.settings.language, app.getLocale()); } catch (e) { /* İngilizce kalır */ }
+  dialog.showErrorBox('DeepNode Download Manager', et('err_server_start').split('{msg}').join(err.message));
 });
 
 // Tüm pencerelerde ortak güvenlik ayarları (AI_Guidelines §5).
@@ -213,25 +209,24 @@ const completeWindows = new Set();
 const MAX_ADD_WINDOWS = 12;
 const MAX_COMPLETE_WINDOWS = 3;
 
-function createAddDownloadWindow(url, quality, referer, video, filename) {
+function createAddDownloadWindow(url, { quality, referer, video, filename, fromBrowser } = {}) {
   if (addWindows.size >= MAX_ADD_WINDOWS) {
     console.warn('Açık ekleme penceresi sınırına ulaşıldı; yeni pencere açılmadı.');
-    // Pencere açılmadıysa kullanıcı onaylayamaz: arka planda başlayan gizli ön
-    // indirme 15 dk boyunca boşa inmesin, hemen iptal edilsin. (İptal kararı
-    // eklentiye de iletilir; tarayıcı kendi indirmesine devam eder.)
+    // Pencere açılmadıysa kullanıcı onaylayamaz: gizli ön indirme 15 dk boyunca boşa
+    // inmesin. Tarayıcıdan yakalandıysa dosya kaybolmasın diye tarayıcıya geri verilir.
     if (url) {
-      fetch(appUrl('/api/download/cancel-preflight'), {
+      fetch(appUrl(fromBrowser ? '/api/download/send-to-browser' : '/api/download/cancel-preflight'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url })
-      }).catch((err) => console.error('cancel-preflight isteği başarısız:', err.message));
+        body: JSON.stringify({ url, force: true })
+      }).catch((err) => console.error('Ön indirme bırakılamadı:', err.message));
     }
     return;
   }
   const cascade = (addWindows.size % 6) * 30; // stagger so stacked windows don't fully overlap
 
   const win = new BrowserWindow({
-    width: 640,
+    width: fromBrowser ? 700 : 640, // "Tarayıcıyla indir" düğmesi için ek yer
     height: 470,
     minWidth: 520,
     minHeight: 340,
@@ -262,7 +257,8 @@ function createAddDownloadWindow(url, quality, referer, video, filename) {
       + (quality ? '&quality=' + encodeURIComponent(quality) : '')
       + (referer ? '&referer=' + encodeURIComponent(referer) : '')
       + (video ? '&video=1' : '')
-      + (filename ? '&filename=' + encodeURIComponent(filename) : '');
+      + (filename ? '&filename=' + encodeURIComponent(filename) : '')
+      + (fromBrowser ? '&browser=1' : '');
     win.loadURL(targetUrl);
   });
 
@@ -284,7 +280,7 @@ function createAddDownloadWindow(url, quality, referer, video, filename) {
 serverEvents.on('prompt-add', (payload) => {
   // payload: "url" (eski) veya { url, quality, referer } (eklentiden seçilen kalite/referer ile)
   if (typeof payload === 'string') return createAddDownloadWindow(payload);
-  if (payload && payload.url) return createAddDownloadWindow(payload.url, payload.quality, payload.referer, payload.video, payload.filename);
+  if (payload && payload.url) return createAddDownloadWindow(payload.url, payload);
 });
 
 serverEvents.on('prompt-batch', (payload) => {
@@ -406,6 +402,14 @@ ipcMain.handle('popup-download-menu', (e, items) => {
 let mainWindow = null;
 let tray = null;
 let lastClipboardText = '';
+
+// DDM'nin kendi "bağlantıyı kopyala" düğmeleri: pano izleyicisi bunu yeni bir
+// indirme linki sanıp ekleme penceresi açmamalı.
+ipcMain.on('copy-text', (e, text) => {
+  if (!isTrustedSender(e) || typeof text !== 'string') return;
+  lastClipboardText = text;
+  clipboard.writeText(text);
+});
 let isQuitting = false;
 // Oturum açılışında gizli başlatıldıysa pano gibi otomatik akışlar ana pencereyi
 // masaüstüne getirmemeli; kullanıcı açıkça açtığında (tepsi/ikinci örnek) gösterilir.
@@ -484,9 +488,36 @@ function applyStartupSetting() {
   }
 }
 
+// İndirme sürerken bilgisayarın uykuya geçmesini engeller (ekran yine kapanabilir).
+let downloadsActive = false;
+let sleepBlockerId = null;
+function updateSleepBlocker() {
+  const wanted = downloadsActive && appSettings.preventSleep !== false;
+  if (wanted === (sleepBlockerId !== null)) return;
+  if (wanted) {
+    sleepBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+  } else {
+    powerSaveBlocker.stop(sleepBlockerId);
+    sleepBlockerId = null;
+  }
+}
+
+// Ağ hatasıyla bekleyen indirmeler, internet dönünce ya da bilgisayar uyanınca
+// sürelerinin dolmasını beklemeden sürer.
+function watchConnectivity() {
+  let wasOnline = net.isOnline();
+  setInterval(() => {
+    const online = net.isOnline();
+    if (online && !wasOnline) retryAfterReconnect();
+    wasOnline = online;
+  }, 5000);
+  powerMonitor.on('resume', () => setTimeout(retryAfterReconnect, 8000)); // ağın bağlanmasına pay
+}
+
 serverEvents.on('settings-changed', (s) => {
   const prevLang = getLanguage();
   appSettings = s || appSettings;
+  updateSleepBlocker();
   setLanguage(appSettings.language, app.getLocale());
   applyStartupSetting();
   // Dil değiştiyse tepsi menüsünü yeni dilde yeniden kur
@@ -623,6 +654,8 @@ serverEvents.on('quit-and-install', () => {
 // Görev çubuğu ilerleme çubuğu: backend aktif indirmelerin birleşik ilerlemesini
 // yayınlar (0..1); -1 çubuğu kaldırır, 2 belirsiz (boyutu bilinmeyen) moddur.
 serverEvents.on('taskbar-progress', (value) => {
+  downloadsActive = typeof value === 'number' && value >= 0;
+  updateSleepBlocker();
   if (!mainWindow || mainWindow.isDestroyed()) return;
   try {
     if (typeof value !== 'number' || value < 0) mainWindow.setProgressBar(-1);
@@ -646,8 +679,8 @@ async function createWindow(showWindow = true) {
   await serverReadyPromise;
   mainWindow = new BrowserWindow({
     show: showWindow,
-    width: 1200,
-    height: 680,
+    width: 1280, // varsayılan sütunlarla dosya adı okunabilsin
+    height: 720,
     minWidth: 920,
     minHeight: 460,
     title: 'DeepNode Download Manager',
@@ -814,6 +847,20 @@ function bringToFront() {
   }, 1000);
 }
 
+const CLIPBOARD_EXTENSIONS = ['.mp4', '.mkv', '.avi', '.mov', '.webm', '.zip', '.rar', '.7z', '.tar', '.gz', '.pdf', '.exe', '.msi', '.iso', '.mp3', '.flac', '.wav', '.apk', '.dmg', '.docx', '.xlsx', '.pptx', '.png', '.jpg', '.jpeg'];
+
+// Kopyalanan metindeki bir link gerçekten dosyaya mı gidiyor? Uzantısız sayfa
+// linkleri sayılmaz: içinde iki web adresi olan sıradan bir metin kopyalamak
+// toplu indirme penceresini açıyordu.
+function isDownloadableUrl(raw) {
+  let ext;
+  try { ext = path.extname(new URL(raw).pathname).toLowerCase(); } catch (e) { return false; }
+  if (!ext) return false;
+  return storageService.settings.enableFileFiltering === false
+    ? CLIPBOARD_EXTENSIONS.includes(ext)
+    : storageService.shouldCaptureUrl(raw);
+}
+
 function startClipboardWatcher() {
   try {
     lastClipboardText = clipboard.readText() || '';
@@ -829,7 +876,7 @@ function startClipboardWatcher() {
       const rawUrls = text.match(/https?:\/\/[^\s"'<>()]+/gi);
       if (rawUrls && rawUrls.length >= 2) {
         if (!(await isClipboardWatchEnabled())) return;
-        const multiUrls = rawUrls.filter(u => storageService.shouldCaptureUrl(u));
+        const multiUrls = rawUrls.filter(isDownloadableUrl);
         if (multiUrls.length >= 2) {
           if (mainWindow && !mainWindow.isVisible()) {
             mainWindow.show();
@@ -844,14 +891,13 @@ function startClipboardWatcher() {
       }
 
       const lower = text.toLowerCase();
-      const mediaExtensions = ['.mp4', '.mkv', '.avi', '.mov', '.webm', '.zip', '.rar', '.7z', '.tar', '.gz', '.pdf', '.exe', '.msi', '.iso', '.mp3', '.flac', '.wav', '.apk', '.dmg', '.docx', '.xlsx', '.pptx', '.png', '.jpg', '.jpeg'];
       let isDownloadable = false;
       if (lower.startsWith('http://') || lower.startsWith('https://')) {
         try {
           const u = new URL(text.trim());
           const pathname = u.pathname.toLowerCase();
           const cleanExt = path.extname(pathname);
-          isDownloadable = mediaExtensions.includes(cleanExt);
+          isDownloadable = CLIPBOARD_EXTENSIONS.includes(cleanExt);
         } catch (e) {
           isDownloadable = false;
         }
@@ -968,6 +1014,7 @@ app.whenReady().then(async () => {
   }
   createTray();
   startClipboardWatcher();
+  watchConnectivity();
 
   // Update notification: startup (15s) + every 6 hours
   setTimeout(checkUpdateNotify, 15000);

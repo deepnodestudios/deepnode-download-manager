@@ -6,16 +6,8 @@ import queueManager from './QueueManager.js';
 let timer = null;
 let lastFired = { start: '', stop: '' }; // "YYYY-MM-DD HH:MM" damgası
 
-function hhmm(d) {
-  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-}
-function stamp(d, time) {
-  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()} ${time}`;
-}
-
-function minutesSinceMidnight(d) {
-  return d.getHours() * 60 + d.getMinutes();
-}
+const MINUTE = 60 * 1000;
+const STOP_GRACE = 3 * MINUTE; // durdurma saati kaçırıldıysa (uyku) geç kapatma yapma
 
 function parseHHMM(timeStr) {
   if (!timeStr || typeof timeStr !== 'string') return -1;
@@ -24,17 +16,41 @@ function parseHHMM(timeStr) {
   return parts[0] * 60 + parts[1];
 }
 
-function isTimeToTrigger(targetTimeStr, now) {
-  const targetMin = parseHHMM(targetTimeStr);
-  if (targetMin < 0) return false;
-  const currentMin = minutesSinceMidnight(now);
-  const diff = currentMin - targetMin;
-  return diff >= 0 && diff <= 2;
+function dayKey(d) {
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 }
 
-function isTodayEnabled(s, now) {
-  const days = Array.isArray(s.days || s.scheduleDays) ? (s.days || s.scheduleDays) : [0, 1, 2, 3, 4, 5, 6];
-  return days.map(Number).includes(now.getDay());
+/**
+ * Bugün ve dün başlayan çalışma aralıklarına göre şu an ne yapılmalı?
+ *
+ * Aralık, BAŞLADIĞI güne aittir: "yalnız Cuma 23:00–06:00" Cumartesi 06:00'da
+ * durur. Eskiden durdurma için Cumartesi'nin de seçili olması gerekiyordu ve
+ * indirmeler sabah durmuyordu. Başlangıç, aralık boyunca geçerlidir: uygulama
+ * (veya bilgisayar) başlangıç saatinden sonra açıldıysa da kuyruk başlar.
+ */
+export function dueEvents(plan, now) {
+  const startMin = parseHHMM(plan.startTime);
+  const stopMin = parseHHMM(plan.stopTime);
+  const days = (Array.isArray(plan.days) ? plan.days : [0, 1, 2, 3, 4, 5, 6]).map(Number);
+  const overnight = startMin >= 0 && stopMin >= 0 && stopMin <= startMin;
+  const due = {};
+
+  for (const offset of [-1, 0]) {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    if (!days.includes(day.getDay())) continue;
+    const at = (minutes, extraDays = 0) =>
+      new Date(day.getFullYear(), day.getMonth(), day.getDate() + extraDays, 0, minutes);
+    const startAt = startMin >= 0 ? at(startMin) : null;
+    const stopAt = stopMin >= 0 ? at(stopMin, overnight ? 1 : 0) : null;
+
+    if (startAt && now >= startAt && now < (stopAt || new Date(startAt.getTime() + STOP_GRACE))) {
+      due.start = `${dayKey(day)} ${plan.startTime}`;
+    }
+    if (stopAt && now >= stopAt && now < new Date(stopAt.getTime() + STOP_GRACE)) {
+      due.stop = `${dayKey(day)} ${plan.stopTime}`;
+    }
+  }
+  return due;
 }
 
 function tick(onEvent) {
@@ -43,24 +59,18 @@ function tick(onEvent) {
   const now = new Date();
 
   // 1. Global / Legacy Scheduler
-  if (s.schedulerEnabled && isTodayEnabled(s, now)) {
-    if (s.scheduleStartTime && isTimeToTrigger(s.scheduleStartTime, now)) {
-      const st = stamp(now, s.scheduleStartTime);
-      if (lastFired.start !== st) {
-        lastFired.start = st;
-        try { queueManager.startAll(); } catch (e) { /* ignore */ }
-        if (onEvent) onEvent('start');
-      }
+  if (s.schedulerEnabled) {
+    const due = dueEvents({ startTime: s.scheduleStartTime, stopTime: s.scheduleStopTime, days: s.scheduleDays }, now);
+    if (due.start && lastFired.start !== due.start) {
+      lastFired.start = due.start;
+      try { queueManager.startAll(); } catch (e) { /* ignore */ }
+      if (onEvent) onEvent('start');
     }
-
-    if (s.scheduleStopTime && isTimeToTrigger(s.scheduleStopTime, now)) {
-      const st = stamp(now, s.scheduleStopTime);
-      if (lastFired.stop !== st) {
-        lastFired.stop = st;
-        try { queueManager.pauseAll(); } catch (e) { /* ignore */ }
-        const afterAction = s.schedulerAfterStop || 'nothing';
-        if (onEvent) onEvent('stop', afterAction);
-      }
+    if (due.stop && lastFired.stop !== due.stop) {
+      lastFired.stop = due.stop;
+      try { queueManager.pauseAll(); } catch (e) { /* ignore */ }
+      const afterAction = s.schedulerAfterStop || 'nothing';
+      if (onEvent) onEvent('stop', afterAction);
     }
   }
 
@@ -68,28 +78,20 @@ function tick(onEvent) {
   if (Array.isArray(queues)) {
     queues.forEach((q) => {
       if (!q.schedulerEnabled) return;
-      if (!isTodayEnabled(q, now)) return;
-
       const qKey = `queue_${q.id}`;
       if (!lastFired[qKey]) lastFired[qKey] = { start: '', stop: '' };
+      const due = dueEvents(q, now);
 
-      if (q.startTime && isTimeToTrigger(q.startTime, now)) {
-        const st = stamp(now, q.startTime);
-        if (lastFired[qKey].start !== st) {
-          lastFired[qKey].start = st;
-          try { queueManager.startQueue(q.id); } catch (e) { /* ignore */ }
-          if (onEvent) onEvent('start', null, q.id);
-        }
+      if (due.start && lastFired[qKey].start !== due.start) {
+        lastFired[qKey].start = due.start;
+        try { queueManager.startQueue(q.id); } catch (e) { /* ignore */ }
+        if (onEvent) onEvent('start', null, q.id);
       }
-
-      if (q.stopTime && isTimeToTrigger(q.stopTime, now)) {
-        const st = stamp(now, q.stopTime);
-        if (lastFired[qKey].stop !== st) {
-          lastFired[qKey].stop = st;
-          try { queueManager.pauseQueue(q.id); } catch (e) { /* ignore */ }
-          if (q.afterStop && q.afterStop !== 'nothing') {
-            if (onEvent) onEvent('stop', q.afterStop, q.id);
-          }
+      if (due.stop && lastFired[qKey].stop !== due.stop) {
+        lastFired[qKey].stop = due.stop;
+        try { queueManager.pauseQueue(q.id); } catch (e) { /* ignore */ }
+        if (q.afterStop && q.afterStop !== 'nothing') {
+          if (onEvent) onEvent('stop', q.afterStop, q.id);
         }
       }
     });

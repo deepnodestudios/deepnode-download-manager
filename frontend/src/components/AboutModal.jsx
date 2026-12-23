@@ -52,6 +52,7 @@ export default function AboutModal({ isOpen, onClose }) {
           setDlStatus(p.status);
           setDlProgress(p.progress || 0);
           if (p.error) {
+            setInstalling(false); // kurulum başlatılamadıysa kilitli kalma
             setDlError(p.error);
             installTriggeredRef.current = false;
           }
@@ -112,7 +113,15 @@ export default function AboutModal({ isOpen, onClose }) {
   const triggerInstall = async () => {
     setInstalling(true);
     try {
-      await fetch('/api/update/install', { method: 'POST' });
+      const res = await fetch('/api/update/install', { method: 'POST' });
+      // 409: kurulum başka pencereden zaten başlatıldı — hata değil.
+      if (!res.ok && res.status !== 409) {
+        const data = await res.json().catch(() => ({}));
+        setInstalling(false);
+        setDlStatus('error');
+        setDlError(data.error || `HTTP ${res.status}`);
+        installTriggeredRef.current = false;
+      }
     } catch (e) { /* app will quit anyway */ }
   };
 

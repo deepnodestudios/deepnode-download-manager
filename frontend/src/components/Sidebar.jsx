@@ -4,7 +4,7 @@ import {
   Video, Music, Archive, FileText, Cpu, Image as ImageIcon, Folder, FolderOpen,
   ListOrdered, Plus, Trash2
 } from 'lucide-react';
-import { useT } from '../i18n';
+import { useT, queueLabel } from '../i18n';
 
 export default function Sidebar({ activeFilter, setActiveFilter, downloads, sidebarWidth, setSidebarWidth, queues, onOpenNewQueueModal, onDeleteQueue }) {
   const { t } = useT();
@@ -183,7 +183,7 @@ export default function Sidebar({ activeFilter, setActiveFilter, downloads, side
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', overflow: 'hidden' }}>
                   <ListOrdered size={16} />
                   <span style={{ textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-                    {q.name}
+                    {queueLabel(t, q)}
                   </span>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>

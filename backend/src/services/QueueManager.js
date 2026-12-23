@@ -1,8 +1,9 @@
 import storageService from './StorageService.js';
-import { DownloadEngine } from './DownloadEngine.js';
+import { DownloadEngine, withoutCredentials } from './DownloadEngine.js';
 import { VideoDownloader, isVideoSiteUrl, isStreamManifestUrl, getVideoInfo, isGenericVideoTitle } from './VideoDownloader.js';
 import { LinkSniffer } from './LinkSniffer.js';
 import { safeName } from '../utils/paths.js';
+import { classifyError } from '../utils/errors.js';
 import { sanitizeSettingsForBroadcast } from '../security.js';
 import fs from 'fs';
 import path from 'path';
@@ -36,9 +37,24 @@ export function pickRefreshedLink(oldUrl, links) {
   return null;
 }
 
+// Kendiliğinden geçebilecek hatalarda bekleme süreleri. Site "çok fazla istek" (429)
+// dediyse ısrar etmek yasağı uzatır: daha seyrek denenir. Diğer hatalar (link süresi
+// dolmuş, disk dolu…) beklemekle düzelmez, otomatik denenmez.
+const SEC = 1000;
+const MIN = 60 * SEC;
+const RETRY_DELAYS = {
+  network: [30 * SEC, MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN],
+  server: [MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN],
+  rate: [2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN, 30 * MIN]
+};
+const MAX_AUTO_RETRIES = 12;
+const PROGRESS_RESETS_RETRIES = 1024 * 1024; // arada bu kadar indiyse sayaç sıfırlanır
+
 class QueueManager {
   constructor() {
     this.engines = new Map();
+    this.interruptedIds = [];
+    this.shuttingDown = false;
     this.wsBroadcastCallback = null;
     this.initFromStorage();
   }
@@ -50,6 +66,7 @@ class QueueManager {
   initFromStorage() {
     const saved = storageService.loadDownloads();
     let purgedPreflight = false;
+    let purgedCookies = false;
     saved.forEach((item) => {
       // Onaylanmadan (pencere açıkken) uygulama kapanmış ön indirme kalıntısı:
       // listeye alma, parçalarını ve varsa dosyasını temizle
@@ -65,15 +82,26 @@ class QueueManager {
         purgedPreflight = true;
         return;
       }
+      // Eski sürümler biten indirmelerin çerezlerini de saklıyordu: temizle
+      if (item.status === 'completed' && item.headers) {
+        const clean = withoutCredentials(item.headers);
+        if (Object.keys(clean).length !== Object.keys(item.headers).length) {
+          item.headers = clean;
+          purgedCookies = true;
+        }
+      }
       // If server crashed or restarted during download, mark as paused
       if (item.status === 'downloading' || item.status === 'merging') {
         item.status = 'paused';
+        item.interrupted = true;
       }
+      if (item.interrupted) this.interruptedIds.push(item.id);
       const engine = item.kind === 'video' ? new VideoDownloader(item) : new DownloadEngine(item);
       this.attachEngineListeners(engine);
       this.engines.set(item.id, engine);
     });
-    if (purgedPreflight) this.saveState();
+    if (purgedPreflight || purgedCookies) this.saveState();
+    if (purgedCookies) this.saveState(); // ikinci yazım .bak yedeğini de temizler
   }
 
   attachEngineListeners(engine) {
@@ -88,6 +116,7 @@ class QueueManager {
     });
 
     engine.on('status-change', ({ id, status }) => {
+      this._clearRetry(engine);
       this.saveState();
       this.checkQueue();
       this.broadcast({ type: 'STATUS_CHANGE', payload: { id, status } });
@@ -103,9 +132,13 @@ class QueueManager {
     });
 
     engine.on('error', ({ id, error }) => {
+      this._scheduleRetry(engine);
       this.saveState();
       this.checkQueue();
-      this.broadcast({ type: 'ERROR', payload: { id, error } });
+      this.broadcast({
+        type: 'ERROR',
+        payload: { id, error, errorKind: classifyError(error), retryAt: engine.retryAt || null, preflight: Boolean(engine.preflight) }
+      });
     });
 
     engine.on('link-expired', async ({ id, referer }) => {
@@ -139,6 +172,65 @@ class QueueManager {
         eng._linkRefreshBusy = false;
       }
     });
+  }
+
+  // Geçici bir hataya düşen indirme bir süre sonra kendiliğinden yeniden denenir.
+  _scheduleRetry(engine) {
+    this._clearRetry(engine);
+    if (this.shuttingDown || engine.preflight || storageService.settings.autoResume === false) return;
+    const delays = RETRY_DELAYS[classifyError(engine.errorMsg)];
+    if (!delays) return;
+
+    const bytes = engine.downloadedBytes || 0;
+    if (bytes - (engine._retryBytes || 0) >= PROGRESS_RESETS_RETRIES) engine._retryCount = 0;
+    engine._retryBytes = bytes;
+    const count = engine._retryCount || 0;
+    if (count >= MAX_AUTO_RETRIES) return;
+    engine._retryCount = count + 1;
+
+    const delay = delays[Math.min(count, delays.length - 1)];
+    engine.retryAt = Date.now() + delay;
+    engine._retryTimer = setTimeout(() => this._retryNow(engine), delay);
+    if (engine._retryTimer.unref) engine._retryTimer.unref();
+  }
+
+  _clearRetry(engine) {
+    if (engine._retryTimer) clearTimeout(engine._retryTimer);
+    engine._retryTimer = null;
+    engine.retryAt = null;
+  }
+
+  _retryNow(engine) {
+    const waiting = Boolean(engine.retryAt) && engine.status === 'error' && this.engines.get(engine.id) === engine;
+    this._clearRetry(engine);
+    if (waiting) this.startDownload(engine.id);
+  }
+
+  // İnternet geri geldi / bilgisayar uyandı: ağ hatasıyla bekleyenleri bekletme.
+  // (429 ve sunucu hatası internetle ilgili değil, kendi süresini bekler.)
+  retryNetworkErrors() {
+    for (const engine of [...this.engines.values()]) {
+      if (engine.retryAt && classifyError(engine.errorMsg) === 'network') this._retryNow(engine);
+    }
+  }
+
+  // Uygulama kapanırken/çökerken yarım kalan indirmeleri açılışta sürdürür.
+  resumeInterrupted() {
+    const ids = this.interruptedIds;
+    this.interruptedIds = [];
+    if (storageService.settings.autoResume === false) return;
+    ids.forEach((id) => this.startDownload(id));
+  }
+
+  // Kapanış: sürenleri "yarım kaldı" diye işaretleyip durdurur.
+  shutdown() {
+    this.shuttingDown = true; // durdurulanların yerine sıradakiler başlamasın
+    this.engines.forEach((engine) => {
+      if (engine.status !== 'downloading' && engine.status !== 'merging') return;
+      engine.interrupted = true;
+      try { engine.pause(); } catch (e) { /* diğerlerini durdurmaya devam et */ }
+    });
+    this.saveState();
   }
 
   broadcast(message) {
@@ -338,14 +430,18 @@ class QueueManager {
     return results;
   }
 
-  startDownload(id) {
+  // fromUser: iptal edilmiş indirmeyi yalnız kullanıcının açık isteği diriltir;
+  // arka plandaki otomatik başlatmalar (link yenileme vb.) iptali ezmemeli.
+  startDownload(id, { fromUser = false } = {}) {
     const engine = this.engines.get(id);
     if (!engine) return;
     // Eşzamanlılık sınırı ATLANMAZ: motoru doğrudan başlatmak yerine kuyruğa al
     // ve slot dağıtımını _fillSlots'a bırak. Aksi halde "başlat" çağrıları
     // maxConcurrentDownloads sınırını aşıp bağlantıları boğuyordu.
     if (engine.status === 'downloading' || engine.status === 'merging' ||
-        engine.status === 'completed' || engine.status === 'canceled') return;
+        engine.status === 'completed' || (engine.status === 'canceled' && !fromUser)) return;
+    this._clearRetry(engine);
+    if (fromUser) engine._retryCount = 0;
     engine.status = 'queued';
     this.saveState();
     this.broadcast({ type: 'STATUS_CHANGE', payload: { id, status: 'queued' } });
@@ -354,9 +450,19 @@ class QueueManager {
 
   pauseDownload(id) {
     const engine = this.engines.get(id);
-    if (engine) {
-      engine.pause();
+    if (engine) this._pauseEngine(engine);
+  }
+
+  // Yeniden denemeyi bekleyen indirme çalışmıyordur; "duraklat" beklemeyi bitirir.
+  _pauseEngine(engine) {
+    if (engine.status === 'error' && engine.retryAt) {
+      this._clearRetry(engine);
+      engine.status = 'paused';
+      this.saveState();
+      this.broadcast({ type: 'STATUS_CHANGE', payload: { id: engine.id, status: 'paused' } });
+      return;
     }
+    engine.pause();
   }
 
   cancelDownload(id) {
@@ -394,6 +500,7 @@ class QueueManager {
     // bırak — o hem sınırı hem önceliği uygular (checkQueue ile aynı mantık).
     this.engines.forEach((engine) => {
       if (engine.status === 'paused' || engine.status === 'error') {
+        this._clearRetry(engine);
         engine.status = 'queued';
         this.broadcast({ type: 'STATUS_CHANGE', payload: { id: engine.id, status: 'queued' } });
       }
@@ -404,8 +511,8 @@ class QueueManager {
 
   pauseAll() {
     this.engines.forEach((engine) => {
-      if (engine.status === 'downloading' || engine.status === 'queued' || engine.status === 'merging') {
-        engine.pause();
+      if (engine.status === 'downloading' || engine.status === 'queued' || engine.status === 'merging' || engine.retryAt) {
+        this._pauseEngine(engine);
       }
     });
   }
@@ -432,6 +539,7 @@ class QueueManager {
 
     engine.url = newUrl;
     engine.resolvedUrl = null;
+    engine._connLimitAt = 0; // yeni adresin sunucusu farklı olabilir: sınırı yeniden öğren
     if (newReferer !== undefined && newReferer !== null) {
       engine.referer = newReferer;
       if (engine.headers) {
@@ -439,6 +547,7 @@ class QueueManager {
       }
     }
 
+    this._clearRetry(engine);
     if (engine.status === 'error' || engine.status === 'paused') {
       engine.status = 'paused';
       engine.errorMsg = null;
@@ -504,6 +613,7 @@ class QueueManager {
       this.broadcast({ type: 'DOWNLOAD_DELETED', payload: { id } });
       return;
     }
+    this._clearRetry(engine);
     engine.pause();
 
     // Cleanup temp directories and unfinished partial download files (.part, .f401.mp4, .f251.webm, .temp.mp4)
@@ -561,6 +671,7 @@ class QueueManager {
   // Boş slotları önceliğe göre kuyruktakilerle doldurur.
   // Her bağımsız kuyruk kendi eşzamanlı indirme sınırına (maxConcurrent) göre yönetilir.
   _fillSlots(targetQueueId = null) {
+    if (this.shuttingDown) return;
     const queues = storageService.getQueues();
     const targetQueues = targetQueueId ? queues.filter(q => q.id === targetQueueId) : queues;
 
@@ -598,6 +709,7 @@ class QueueManager {
     const qId = queueId || 'main';
     this.engines.forEach((engine) => {
       if ((engine.queueId || 'main') === qId && (engine.status === 'paused' || engine.status === 'error')) {
+        this._clearRetry(engine);
         engine.status = 'queued';
         this.broadcast({ type: 'STATUS_CHANGE', payload: { id: engine.id, status: 'queued' } });
       }
@@ -609,8 +721,8 @@ class QueueManager {
   pauseQueue(queueId) {
     const qId = queueId || 'main';
     this.engines.forEach((engine) => {
-      if ((engine.queueId || 'main') === qId && (engine.status === 'downloading' || engine.status === 'merging' || engine.status === 'queued')) {
-        engine.pause();
+      if ((engine.queueId || 'main') === qId && (engine.status === 'downloading' || engine.status === 'merging' || engine.status === 'queued' || engine.retryAt)) {
+        this._pauseEngine(engine);
         this.broadcast({ type: 'STATUS_CHANGE', payload: { id: engine.id, status: engine.status } });
       }
     });
@@ -654,6 +766,34 @@ class QueueManager {
     // Ana kuyruğa taşınan motorlar boş slotlara hemen yerleşsin; aksi halde
     // 'queued' kalıp kullanıcı başka bir eylem yapana dek asılı kalıyorlardı.
     this.checkQueue('main');
+  }
+
+  // Listeden kaldırılabilecek tamamlanmış kayıtlar. missingOnly: dosyası silinmiş
+  // ya da taşınmış olanlar. Sürücü/ağ klasörü o an bağlı değilse dosya "yok"
+  // sayılmaz. (Yavaş ağ sürücüsü arayüzü dondurmasın diye eşzamansız.)
+  async findClearable(missingOnly = false) {
+    const done = [...this.engines.values()].filter((e) => e.status === 'completed' && !e.preflight);
+    if (!missingOnly) return done.map((e) => e.id);
+    const exists = (p) => fs.promises.access(p).then(() => true, () => false);
+    const roots = new Map();
+    const checks = await Promise.all(done.map(async (e) => {
+      if (!e.savePath) return false;
+      const root = path.parse(e.savePath).root;
+      if (!roots.has(root)) roots.set(root, exists(root));
+      return (await roots.get(root)) && !(await exists(e.savePath));
+    }));
+    return done.filter((_, i) => checks[i]).map((e) => e.id);
+  }
+
+  // Yalnız KAYITLARI kaldırır; diskteki dosyalara dokunmaz.
+  removeRecords(ids) {
+    const removed = ids.filter((id) => this.engines.get(id)?.status === 'completed');
+    removed.forEach((id) => this.engines.delete(id));
+    if (removed.length > 0) {
+      this.saveState();
+      this.broadcast({ type: 'DOWNLOADS_REMOVED', payload: { ids: removed } });
+    }
+    return removed.length;
   }
 
   getAllDownloads() {
@@ -725,7 +865,7 @@ class QueueManager {
         if (dirChanged) {
           if (engine.status === 'downloading') {
             engine.pause();
-            await new Promise((r) => setTimeout(r, 300)); // yazma akışları kapansın
+            await engine.writersSettled().catch(() => {}); // yazma akışları kapansın
           }
           const newTemp = path.join(newDir, `.tmp_${engine.id}`);
           if (fs.existsSync(engine.tempDir)) {
@@ -842,6 +982,9 @@ class QueueManager {
     // ya da login HTML'i indirirdi. Dahili çağrı: sırlar süreç dışına çıkmıyor
     // (aşağıdaki broadcast yalnız id taşıyor).
     const snap = old.toSnapshot({ secrets: true });
+    // Biten kaydın çerezleri diske yazılmaz ama bellekte durur: aynı oturumda
+    // "Yeniden İndir" oturum korumalı dosyada çalışmaya devam etsin.
+    if (old.headers) snap.headers = { ...old.headers };
     old.pause();
     if (typeof old.cleanup === 'function') { try { old.cleanup(); } catch (e) {} }
 
@@ -857,7 +1000,7 @@ class QueueManager {
         // Dosya kilitliyse üzerine yazma riskini alma: eski dosya yerinde kalsın,
         // yeniden indirme başlatılmasın (veri kaybı yerine açık hata).
         console.error('[QueueManager] redownload: eski dosya yedeklenemedi:', e.message);
-        throw new Error('Mevcut dosya kilitli olduğu için yeniden indirme başlatılamadı.');
+        throw new Error('Existing file is in use'); // arayüz çevirir: i18n errorText
       }
     }
 

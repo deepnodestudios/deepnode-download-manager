@@ -53,6 +53,53 @@ export function safeName(rawName, fallback = 'download') {
 }
 
 /**
+ * Content-Disposition başlığından dosya adını çıkarır (RFC 6266 / 5987).
+ * Tırnak içindeki kesme işareti ve noktalı virgül adın parçasıdır; `filename*`
+ * varsa düz `filename` yerine o kullanılır. Sunucuların çoğu Türkçe adı ham UTF-8
+ * gönderir, Node ise başlığı latin1 okur — bayt düzeyinde geri çevrilir.
+ */
+export function filenameFromContentDisposition(header) {
+  if (!header) return '';
+  const params = {};
+  const re = /(?:^|;)\s*([\w!#$%&'*+.^`|~-]+)\s*=\s*("(?:[^"\\]|\\.)*"|[^;]*)/g;
+  for (const m of String(header).matchAll(re)) {
+    const key = m[1].toLowerCase();
+    if (!(key in params)) params[key] = m[2].trim();
+  }
+
+  if (params['filename*']) {
+    const m = /^"?([\w!#$%&+^`{}~.-]+)'[^']*'(.*?)"?$/.exec(params['filename*']);
+    if (m) {
+      try {
+        const bytes = Buffer.from(m[2].replace(/%([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))), 'latin1');
+        const name = new TextDecoder(m[1], { fatal: true }).decode(bytes).trim();
+        if (name) return name;
+      } catch (e) { /* bilinmeyen karakter kümesi / bozuk dizi: düz ada düş */ }
+    }
+  }
+
+  let name = params.filename || '';
+  if (name.length > 1 && name.startsWith('"') && name.endsWith('"')) {
+    name = name.slice(1, -1).replace(/\\(["\\])/g, '$1');
+  }
+  name = name.replace(/^"|"$/g, ''); // kapanmamış tırnak
+  if (/[\u0080-\u00ff]/.test(name) && !/[^\u0000-\u00ff]/.test(name)) {
+    try {
+      name = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(name, 'latin1'));
+    } catch (e) { /* gerçekten latin1 */ }
+  }
+  try { name = decodeURIComponent(name); } catch (e) { /* "50% off.zip" gibi düz yüzde işareti */ }
+  return name.trim();
+}
+
+/** Adresin son yol parçası, %-kodları çözülmüş ("My%20File.zip" -> "My File.zip"). */
+export function filenameFromUrl(rawUrl) {
+  let segment;
+  try { segment = path.posix.basename(new URL(rawUrl).pathname); } catch (err) { return ''; }
+  try { return decodeURIComponent(segment); } catch (err) { return segment; }
+}
+
+/**
  * `target` gerçekten `dir` içinde mi? (sembolik bağlar çözülmeden, saf yol
  * karşılaştırması — indirme klasörü dışına yazmayı son bir kez doğrular.)
  */

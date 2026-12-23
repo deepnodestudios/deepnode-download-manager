@@ -141,12 +141,7 @@ export default function BatchDownloadModal({ isOpen, onClose, onAddBatch, settin
 
   const browseFolder = async () => {
     try {
-      let selected = await selectFolder();
-      if (!selected) {
-        const res = await fetch('/api/select-folder', { method: 'POST' });
-        const data = await res.json();
-        if (data && data.folderPath) selected = data.folderPath;
-      }
+      const selected = await selectFolder();
       if (selected) { setSaveDir(selected); setManualDir(true); }
     } catch (e) {
       console.error(e);
