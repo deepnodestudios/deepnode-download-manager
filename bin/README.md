@@ -8,7 +8,10 @@ the app:
 | File | Source |
 | --- | --- |
 | `yt-dlp.exe` | https://github.com/yt-dlp/yt-dlp/releases/latest (asset: `yt-dlp.exe`) |
-| `ffmpeg.exe` | https://www.gyan.dev/ffmpeg/builds/ (release essentials build — copy `bin/ffmpeg.exe` from the archive) |
+| `ffmpeg.exe` | https://github.com/GyanD/codexffmpeg/releases (essentials build — copy `bin/ffmpeg.exe` from the archive) |
+
+Use the versions and SHA-256 values pinned in `.github/workflows/build.yml`, so
+local and CI builds ship the same tools.
 
 After downloading, the folder should look like:
 
