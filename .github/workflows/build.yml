@@ -36,7 +36,9 @@ jobs:
           $ytdlpActual = (Get-FileHash 'bin/yt-dlp.exe' -Algorithm SHA256).Hash.ToLower()
           if ($ytdlpActual -ne $ytdlpSha256) { throw "yt-dlp SHA-256 mismatch: $ytdlpActual" }
 
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-$ffmpegVersion-essentials_build.zip" -OutFile "$env:RUNNER_TEMP/ffmpeg.zip"
+          # gyan.dev yeni sürüm çıkınca eskisini siliyor (404); yapımcının GitHub
+          # sayfasındaki aynı dosya kalıcıdır.
+          Invoke-WebRequest -Uri "https://github.com/GyanD/codexffmpeg/releases/download/$ffmpegVersion/ffmpeg-$ffmpegVersion-essentials_build.zip" -OutFile "$env:RUNNER_TEMP/ffmpeg.zip"
           $ffmpegActual = (Get-FileHash "$env:RUNNER_TEMP/ffmpeg.zip" -Algorithm SHA256).Hash.ToLower()
           if ($ffmpegActual -ne $ffmpegSha256) { throw "ffmpeg SHA-256 mismatch: $ffmpegActual" }
 
