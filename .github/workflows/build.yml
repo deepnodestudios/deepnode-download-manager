@@ -73,6 +73,9 @@ jobs:
           cargo build --locked -p ddm-core --example headless
           node tests/smoke.mjs
           node ../backend/test/extension-capture.mjs
+          node tests/extension-texts.mjs
+          node tests/extension-browser.mjs chrome
+          node tests/extension-browser.mjs edge
 
       - name: Build installer
         shell: pwsh

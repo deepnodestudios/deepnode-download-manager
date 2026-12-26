@@ -193,6 +193,9 @@ export component TextField inherits Rectangle {
         root.edited(value);
     }
 
+    // Pencere açılırken kutu önce dardır: genişleyince metnin yeri yeniden bulunur
+    changed width => { input.follow(); }
+
     // Metnin altında durur: metin sağ tıkla ilgilenmez.
     TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -216,9 +219,9 @@ export component TextField inherits Rectangle {
     }
     input := TextInput {
         private property <length> cursor;
-        // Metin kutudan uzunsa imleç görünür kalsın.
-        function follow() {
-            if (self.preferred-width < root.width) {
+        // Yazarken metin kutudan uzunsa imleç görünür kalır; yazılmıyorken metnin başı görünür.
+        public function follow() {
+            if (!self.has-focus || self.preferred-width < root.width) {
                 self.x = 0px;
             } else if (self.cursor + self.x > root.width - 2px) {
                 self.x = root.width - self.cursor - 2px;
@@ -238,9 +241,8 @@ export component TextField inherits Rectangle {
         selection-foreground-color: Look.on-start;
         font-size: 13px;
         font-family: root.font;
-        // Yazılmıyorken metnin başı görünür
-        changed has-focus => { if (!self.has-focus) { self.x = 0px; } }
-        changed text => { if (!self.has-focus) { self.x = 0px; } }
+        changed has-focus => { self.follow(); }
+        changed text => { self.follow(); }
         edited => { root.edited(self.text); }
         accepted => { root.accepted(); }
         cursor-position-changed(position) => {

@@ -964,9 +964,8 @@ function openQualityMenu(pageUrl, referer) {
     list.removeAttribute('aria-label');
 
     all.hidden = !data || !!data.error || heights.length < 2;
-    // yt-dlp, HLS manifestlerine dosya adından jenerik başlık verir (master, index…): gösterme
-    const generic = /^(master|index|playlist|chunklist|manifest|stream|video|hls)$/i;
-    if (data && data.title && !generic.test(String(data.title).trim())) subtitle.textContent = data.title;
+    // Yayın listelerinde yt-dlp başlık yerine dosya adını verir (master, index…): sayfanınki kalır
+    if (data && data.title && !isManifestUrl(pageUrl) && !referer) subtitle.textContent = data.title;
     placeMenu(menu, anchor);
   }, referer);
 }
