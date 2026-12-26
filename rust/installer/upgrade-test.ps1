@@ -72,7 +72,9 @@ Test-That 'yeni uygulama çalışıyor' ((Get-Handshake) -eq 'deepnode') (Get-Ha
 Write-Host '== Kaldırma'
 Invoke-Setup "$dir\Uninstall $name.exe" @('/S') 120
 foreach ($i in 1..40) { if (-not (Test-Path $dir)) { break }; Start-Sleep 1 }
-Test-That 'klasör kaldırıldı' (-not (Test-Path $dir)) ((Get-ChildItem $dir -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty FullName) -join ', ')
+# Klasör yokken Get-ChildItem -Recurse adı bütün üst klasörde arar (Program Files'ta dakikalar sürer)
+$left = if (Test-Path $dir) { (Get-ChildItem $dir -Recurse -File | Select-Object -First 5 -ExpandProperty FullName) -join ', ' }
+Test-That 'klasör kaldırıldı' (-not $left -and -not (Test-Path $dir)) $left
 Test-That 'kısayollar kaldırıldı' (-not (Test-Path "$menu\$name.lnk") -and -not (Test-Path "$desktop\$name.lnk"))
 Test-That 'indirme verileri yine duruyor' (Test-Path "$data\isaret.txt")
 
