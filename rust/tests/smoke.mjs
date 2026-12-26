@@ -281,6 +281,16 @@ async function run() {
     const held = await addDownload(`http://127.0.0.1:${ORIGIN_SRC}/good.zip`, { autoStart: false, headers: { Cookie: 'SESSIONID=yarimkalan' } });
     await waitForStatus(held.json.id, ['paused']);
     check('yarım indirmenin çerezi diske yazılıyor (devam ettirme için gerekli)', readPersisted().includes('SESSIONID=yarimkalan'));
+    const live = await call('/api/extension/downloads', { origin: EXT_ORIGIN });
+    const shown = live.json && live.json.items.find((d) => d.id === held.json.id);
+    check('eklenti yarım indirmeyi görüyor', shown && shown.status === 'paused' && live.json.count === 1);
+    check('eklentiye adres, klasör ve çerez verilmiyor', shown && !/127\.0\.0\.1|yarimkalan|\\\\/.test(JSON.stringify(shown)));
+    check('web sayfası indirme listesini okuyamaz', (await call('/api/extension/downloads', { origin: 'https://evil.example.com' })).status === 403);
+    check('başlıksız istek indirme listesini okuyamaz', (await call('/api/extension/downloads')).status === 403);
+    await call(`/api/extension/downloads/${held.json.id}/resume`, { origin: EXT_ORIGIN, method: 'POST' });
+    const resumed = await waitForStatus(held.json.id, ['completed', 'error']);
+    check('eklentiden sürdürülen indirme bitiyor', resumed && resumed.status === 'completed');
+    check('bitmiş indirme eklentide görünmüyor', (await call('/api/extension/downloads', { origin: EXT_ORIGIN })).json.count === 0);
     await call(`/api/download/${held.json.id}?deleteFile=true`, { origin: APP_ORIGIN, method: 'DELETE' });
 
     console.log('\nR2 — Accept-Ranges yalanı');

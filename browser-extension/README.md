@@ -7,12 +7,23 @@ DeepNode Download Manager'a yönlendirir, medyanın (video/ses/resim) köşesind
 butonu gösterir ve sayfadaki tüm indirilebilir bağlantıları toplayan bir **Grabber** paneli sunar.
 
 ## Özellikler
-- **Medya köşesinde İndir butonu** – bir video/resmin üzerine gelince sağ üst köşede beliren buton.
-- **Tarayıcı indirmelerini yakalama** – tarayıcı bir dosya indirmeye başladığında iptal edip DeepNode kuyruğuna ekler (açılıp kapatılabilir).
-- **Sağ tık menüsü** – bağlantı/resim/video üzerinde "DeepNode ile indir".
-- **Grabber** – "Bu sayfadaki medyayı tara" ile tüm medyayı listeler; tek tek veya tümünü indir.
-- **YouTube ve benzeri siteler** – YouTube, Vimeo, TikTok, Twitch vb. sitelerde köşedeki buton (veya sağ tık → "Bu videoyu indir") sayfa adresini uygulamaya gönderir; uygulama videoyu `yt-dlp` ile (gerekirse ses+görüntüyü birleştirerek) indirir.
-- **Akış (HLS/blob) yedeği** – diğer sitelerde blob video doğrudan indirilemezse, ağdan yakalanan .m3u8/.mp4 akış adresini kullanır.
+- **Videolarda İndir düğmesi** – fareyle videonun üstüne gelince köşede çıkar. Sürüklenebilir, sayfa boyunca gizlenebilir. Tıklayınca çözünürlükler gerçek boyutlarıyla listelenir.
+- **Pencereden yönetim** – araç çubuğundaki simge; süren indirmeleri gösterir, duraklatır ve sürdürür, uygulamayı öne getirir (DeepNode 2.1 ve sonrası).
+- **Bu sayfadaki videoyu indir / dosyaları bul** – pencereden, sağ tık menüsünden ya da kısayolla (Ctrl+Shift+1 ve Ctrl+Shift+2; tarayıcının uzantı kısayollarından değiştirilebilir). Bulunan dosyalar türüne göre süzülür, aranır, bağlantıları kopyalanır, tek tek ya da topluca indirilir.
+- **Tarayıcı indirmelerini yakalama** – tarayıcı bir dosya indirmeye başladığında DeepNode devralır (kapatılabilir). Shift'e basılı tutup tıklanan dosyayı tarayıcı indirir.
+- **Site bazında kapatma** – istenmeyen sitede tek dokunuşla susar.
+- **Akış yedeği (HLS/DASH)** – video doğrudan indirilemiyorsa ağdan yakalanan yayın adresi kullanılır.
+- 14 dil, açık ve koyu tema.
+
+## Dosyalar
+| Dosya | Ne |
+|---|---|
+| `strings.js` | Bütün metinler; çoğul biçimleriyle 14 dil |
+| `ui.js` | Pencere ile sayfanın ortak simgeleri ve sayı biçimleri |
+| `popup.*` | Araç çubuğundaki pencere |
+| `content.*` | Sayfadaki düğme, kalite menüsü ve dosya paneli |
+| `background.js` | Uygulamayla konuşma, indirme yakalama, menüler |
+| `inject.js` | Sayfanın çektiği yayın listelerini bulur |
 
 ## YouTube / video siteleri nasıl çalışır
 Uygulama, YouTube gibi sitelerin videolarını **yt-dlp** ile indirir. İlk video indirmende

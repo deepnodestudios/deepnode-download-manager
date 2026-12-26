@@ -1,8 +1,14 @@
 {
   "extName": {
-    "message": "DeepNode Download Manager - ब्राउज़र एकीकरण"
+    "message": "DeepNode Download Manager - ब्राउज़र इंटीग्रेशन"
   },
   "extDesc": {
-    "message": "ब्राउज़र डाउनलोड पकड़ता है और मीडिया के कोने में डाउनलोड बटन दिखाता है। DeepNode Download Manager के साथ काम करता है।"
+    "message": "ब्राउज़र के डाउनलोड DeepNode को सौंपता है और वीडियो पर डाउनलोड बटन दिखाता है। DeepNode Download Manager के साथ काम करता है।"
+  },
+  "cmdVideo": {
+    "message": "इस पेज का वीडियो डाउनलोड करें"
+  },
+  "cmdFiles": {
+    "message": "इस पेज की फ़ाइलें ढूँढें"
   }
 }

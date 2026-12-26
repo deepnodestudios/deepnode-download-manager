@@ -37,6 +37,8 @@ pub enum AppEvent {
     VirusFound { filename: String },
     SettingsChanged,
     QuitForUpdate,
+    /// Eklentiden "DeepNode'u aç"
+    ShowWindow,
     ServerReady(u16),
     ServerFailed(String),
 }

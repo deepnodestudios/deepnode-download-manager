@@ -1,5 +1,5 @@
 // DeepNode Download Manager - content script (corner download button + grabber)
-// (strings.js bu dosyadan önce yüklenir: DN_I18N, dnResolveLang, dnIsSiteBlocked)
+// (strings.js ve ui.js bu dosyadan önce yüklenir: DN_I18N, dnResolveLang, dnIsSiteBlocked, dnEl, dnIcon)
 
 let showButton = true;
 
@@ -62,7 +62,7 @@ function refreshSiteBlocked(cb) {
     siteBlocked = dnIsSiteBlocked(location.hostname, v.disabledSites);
     if (siteBlocked) {
       hide();
-      document.querySelector('.dn-panel')?.remove();
+      closePanel();
       closeQualityMenu();
     }
     if (cb) cb();
@@ -71,8 +71,8 @@ function refreshSiteBlocked(cb) {
 
 let customBtnOffset = null;
 if (dnCtxValid()) {
-  chrome.storage.local.get({ showButton: true, customBtnOffset: null }, (v) => {
-    showButton = v.showButton;
+  chrome.storage.local.get({ enabled: true, showButton: true, customBtnOffset: null }, (v) => {
+    showButton = v.enabled && v.showButton;
     if (v.customBtnOffset && typeof v.customBtnOffset === 'object') {
       if (typeof v.customBtnOffset.offsetX === 'number' && typeof v.customBtnOffset.offsetY === 'number') {
         customBtnOffset = v.customBtnOffset;
@@ -89,10 +89,12 @@ refreshSiteBlocked();
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (!dnCtxValid()) return;
-  chrome.storage.local.get({ showButton: true }, (v) => {
-    // Re-enabling the toggle from the popup also clears a temporary dismiss
-    if (v.showButton && !showButton) dismissed = false;
-    showButton = v.showButton;
+  chrome.storage.local.get({ enabled: true, showButton: true }, (v) => {
+    const on = v.enabled && v.showButton;
+    // Pencereden yeniden açmak, sayfada gizlenmiş düğmeyi de geri getirir
+    if (on && !showButton) dismissed = false;
+    if (!on) hide();
+    showButton = on;
   });
   if (changes.appLanguage) refreshLang();
   if (changes.disabledSites) refreshSiteBlocked();
@@ -107,40 +109,18 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-// ---- Floating download button that follows hovered/playing media ----
-const btn = document.createElement('div');
-btn.className = 'dn-dl-btn';
-btn.setAttribute('role', 'button');
+// ---- Üzerine gelinen ya da oynayan videonun köşesindeki düğme ----
+const btn = dnEl('div', 'dn-ui dn-dl-btn', null, { role: 'button' });
 document.documentElement.appendChild(btn);
 
-// innerHTML yerine güvenli DOM kurucu — AMO "Unsafe assignment to innerHTML"
-// uyarısına takılmamak için tüm dinamik içerik textContent ile yazılır.
-function dnEl(tag, className, text) {
-  const el = document.createElement(tag);
-  if (className) el.className = className;
-  if (text != null && text !== '') el.textContent = text;
-  return el;
-}
-
 function applyButtonText() {
-  btn.textContent = '';
-
-  // Sürükleme tutamacı
-  const dragHandle = dnEl('span', 'dn-drag', '⠿');
-  dragHandle.title = DN_I18N.t('btn_drag') || 'Sürüklemek için tutun (Sıfırlamak için çift tıklayın)';
-  btn.appendChild(dragHandle);
-
-  btn.appendChild(dnEl('span', 'dn-ic', '↓'));
-  btn.appendChild(dnEl('span', 'dn-txt', DN_I18N.t('btn_download_with')));
-
-  const closeEl = dnEl('span', 'dn-close', '×');
-  closeEl.setAttribute('role', 'button');
-  closeEl.setAttribute('aria-label', DN_I18N.t('btn_hide'));
-  closeEl.title = DN_I18N.t('btn_hide');
-  closeEl.addEventListener('click', onCloseClick);
-  btn.appendChild(closeEl);
-
-  btn.setAttribute('aria-label', DN_I18N.t('btn_aria'));
+  const hideLabel = DN_I18N.t('btn_hide');
+  const close = dnEl('span', 'dn-close', dnIcon('x'), { role: 'button', title: hideLabel, 'aria-label': hideLabel });
+  close.addEventListener('click', onCloseClick);
+  btn.replaceChildren(dnEl('span', 'dn-ic', dnIcon('download')), dnEl('span', 'dn-txt', DN_I18N.t('btn_download')), close);
+  btn.title = DN_I18N.t('btn_tip');
+  btn.dir = DN_I18N.rtl ? 'rtl' : 'ltr';
+  btn.setAttribute('aria-label', DN_I18N.t('ctx_link'));
 }
 applyButtonText();
 
@@ -246,7 +226,7 @@ let initialTop = 0;
 
 btn.addEventListener('mousedown', (e) => {
   if (e.button !== 0) return;
-  if (e.target && e.target.classList.contains('dn-close')) return;
+  if (e.target.closest('.dn-close')) return;
 
   dragStartX = e.clientX;
   dragStartY = e.clientY;
@@ -263,8 +243,8 @@ btn.addEventListener('mousedown', (e) => {
     }
     if (isDragging) {
       ev.preventDefault();
-      const btnW = btn.offsetWidth || 135;
-      const btnH = btn.offsetHeight || 28;
+      const btnW = btn.offsetWidth || 120;
+      const btnH = btn.offsetHeight || 34;
       let minLeft = window.scrollX + 4;
       let maxLeft = window.scrollX + window.innerWidth - btnW - 4;
       let minTop = window.scrollY + 4;
@@ -295,7 +275,7 @@ btn.addEventListener('mousedown', (e) => {
       if (current) {
         const vr = getVisibleMediaRect(current);
         if (vr) {
-          const btnW = btn.offsetWidth || 135;
+          const btnW = btn.offsetWidth || 120;
           const defaultLeft = window.scrollX + vr.right - btnW - 8;
           const defaultTop = window.scrollY + vr.top + 8;
           const currentLeft = parseFloat(btn.style.left) || defaultLeft;
@@ -318,7 +298,7 @@ btn.addEventListener('mousedown', (e) => {
 
 // Çift tıklayınca konumu varsayılana sıfırla
 btn.addEventListener('dblclick', (e) => {
-  if (e.target && e.target.classList.contains('dn-close')) return;
+  if (e.target.closest('.dn-close')) return;
   e.preventDefault();
   e.stopPropagation();
   customBtnOffset = null;
@@ -326,7 +306,7 @@ btn.addEventListener('dblclick', (e) => {
     chrome.storage.local.remove('customBtnOffset');
   }
   if (current) place(current);
-  toast(DN_I18N.t('btn_reset_pos'));
+  toast(DN_I18N.t('toast_moved_back'), true);
 });
 
 // User can temporarily dismiss the button via the corner X. It stays hidden on
@@ -340,7 +320,7 @@ function onCloseClick(e) {
   dismissed = true;
   dismissedHref = location.href;
   hide();
-  toast(DN_I18N.t('toast_hidden'));
+  toast(DN_I18N.t('toast_hidden'), true);
 }
 function maybeRestoreButton() {
   if (dismissed && location.href !== dismissedHref) dismissed = false;
@@ -385,8 +365,8 @@ function place(el) {
   const r = getVisibleMediaRect(el);
   if (!r || r.bottom < 0 || r.top > window.innerHeight) { hide(); return; }
 
-  const btnW = btn.offsetWidth || 135;
-  const btnH = btn.offsetHeight || 28;
+  const btnW = btn.offsetWidth || 120;
+  const btnH = btn.offsetHeight || 34;
 
   // Varsayılan çapa: görünen video/medya alanının sağ-üst köşesi (8px boşluk)
   let targetLeft = window.scrollX + r.right - btnW - 8;
@@ -564,7 +544,7 @@ window.addEventListener('message', (e) => {
   if (d.master && !dnMasters.includes(d.url)) {
     dnMasters.unshift(d.url);
     if (dnMasters.length > 100) dnMasters.length = 100;
-    // Kaliteleri ARKA PLANDA ısıt: kullanıcı "DDM ile İndir"e bastığında menü anında
+    // Kaliteleri ARKA PLANDA ısıt: kullanıcı düğmeye bastığında menü anında
     // hazır olsun (yt-dlp master+varyant probe gecikmesi tıklamadan ÖNCE yapılır).
     // Yalnızca arka planın ağ katmanında (webRequest) GERÇEKTEN görülen manifestler
     // için: sayfa betiklerinin uydurduğu URL'lerle otomatik istek başlatılamasın.
@@ -758,12 +738,21 @@ function getVideoContextUrl(el) {
   return location.href;
 }
 
+let clickTimer = null;
 btn.addEventListener('click', (e) => {
   e.preventDefault();
   e.stopPropagation();
-  if (preventClick || isDragging || !current) return;
-  const url = mediaUrl(current);
-  const targetPageUrl = getVideoContextUrl(current);
+  clearTimeout(clickTimer);
+  if (preventClick || isDragging || !current || e.detail > 1) return;
+  // Taşınmış düğmeye çift tıklamak onu yerine koyar: indirmeden önce ikinci tıklama beklenir
+  const media = current;
+  if (customBtnOffset) clickTimer = setTimeout(() => downloadMedia(media), 260);
+  else downloadMedia(media);
+});
+
+function downloadMedia(media) {
+  const url = mediaUrl(media);
+  const targetPageUrl = getVideoContextUrl(media);
   const isYouTubePage = /(^|\.)(youtube\.com|youtu\.be)$/i.test(location.hostname);
 
   // HLS master (tüm kaliteler) varsa onu kullan. Video sitelerinde eskiden
@@ -771,13 +760,13 @@ btn.addEventListener('click', (e) => {
   // çektiyse menüde yalnız 360p kalıyordu. YouTube extractor'ı sayfa URL'si
   // ile daha iyi çalışır.
   if (!isYouTubePage && dnMasters[0] &&
-      (current.tagName === 'VIDEO' || current.tagName === 'AUDIO' || !url || url.startsWith('blob:'))) {
+      (media.tagName === 'VIDEO' || media.tagName === 'AUDIO' || !url || url.startsWith('blob:'))) {
     openQualityMenu(dnMasters[0], location.href);
     return;
   }
 
   // Known streaming site (YouTube, Twitter etc.): show a quality menu, then download chosen quality
-  if (onVideoSite && (current.tagName === 'VIDEO' || !url || url.startsWith('blob:'))) {
+  if (onVideoSite && (media.tagName === 'VIDEO' || !url || url.startsWith('blob:'))) {
     openQualityMenu(targetPageUrl);
     return;
   }
@@ -785,7 +774,7 @@ btn.addEventListener('click', (e) => {
   // Herhangi bir sitede feed/liste: video başka bir sayfaya (permalink) giden bir
   // linkin içindeyse ve doğrudan dosya değilse, o sayfayı yt-dlp'ye gönder.
   if (targetPageUrl !== location.href &&
-      (current.tagName === 'VIDEO' || current.tagName === 'AUDIO') &&
+      (media.tagName === 'VIDEO' || media.tagName === 'AUDIO') &&
       (!url || url.startsWith('blob:'))) {
     openQualityMenu(targetPageUrl);
     return;
@@ -797,8 +786,7 @@ btn.addEventListener('click', (e) => {
       openQualityMenu(url, location.href);
       return;
     }
-    dnSendMessage({ type: 'DN_DOWNLOAD', url, referer: location.href });
-    toast(DN_I18N.t('toast_added'));
+    dnRequest({ type: 'DN_DOWNLOAD', url, referer: location.href });
     return;
   }
   // blob/streaming video -> önce bu çerçevede yakalanan manifest (inject.js), sonra
@@ -818,33 +806,36 @@ btn.addEventListener('click', (e) => {
       return;
     }
     if (streams.length) {
-      dnSendMessage({ type: 'DN_DOWNLOAD', url: streams[0], referer: location.href });
-      toast(DN_I18N.t('toast_stream'));
+      dnRequest({ type: 'DN_DOWNLOAD', url: streams[0], referer: location.href });
     } else {
-      toast(DN_I18N.t('toast_blob_fail'));
+      toast(DN_I18N.t('toast_no_video'));
     }
   });
-});
+}
 
-// ---- Toast ----
+// ---- Bildirim ----
 let toastTimer = null;
-function toast(msg) {
-  let t = document.querySelector('.dn-toast');
-  if (!t) { t = document.createElement('div'); t.className = 'dn-toast'; document.documentElement.appendChild(t); }
-  t.textContent = 'DeepNode: ' + msg;
+function toast(text, good) {
+  document.querySelector('.dn-toast')?.remove();
+  const el = dnEl('div', 'dn-ui dn-toast' + (good ? ' dn-ok' : ''), [dnIcon(good ? 'check' : 'alert'), dnEl('span', '', text)], { role: 'status' });
+  el.dir = DN_I18N.rtl ? 'rtl' : 'ltr';
+  document.documentElement.appendChild(el);
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.remove(), 3500);
+  toastTimer = setTimeout(() => el.remove(), 3500);
 }
 
-// ---- Quality menu for streaming sites ----
-function fmtBytes(b) {
-  if (!b || b <= 0) return '';
-  const k = 1024, s = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(b) / Math.log(k));
-  return parseFloat((b / Math.pow(k, i)).toFixed(1)) + ' ' + s[i];
+// İndirme isteğini yollar ve ne olduğunu söyler: uygulama kapalıysa açılması istenmiştir.
+function dnRequest(message, then) {
+  dnSendMessage(message, (resp) => {
+    const ok = !!(resp && resp.ok);
+    toast(DN_I18N.t(ok ? 'toast_sent' : 'toast_opening'), ok);
+    if (then) then(ok);
+  });
 }
-function qLabel(h) {
-  return h >= 2160 ? ' (4K)' : h >= 1440 ? ' (2K)' : h >= 1080 ? ' (Full HD)' : h >= 720 ? ' (HD)' : '';
+
+// ---- Video siteleri ve akışlar için kalite menüsü ----
+function qMark(h) {
+  return h >= 4320 ? '8K' : h >= 2160 ? '4K' : h >= 1440 ? '2K' : h >= 1080 ? 'Full HD' : h >= 720 ? 'HD' : '';
 }
 
 function closeQualityMenu() {
@@ -853,7 +844,7 @@ function closeQualityMenu() {
 }
 function onDocClickForMenu(e) {
   const menu = document.querySelector('.dn-qmenu');
-  if (menu && !menu.contains(e.target) && e.target !== btn) closeQualityMenu();
+  if (menu && !menu.contains(e.target) && !btn.contains(e.target)) closeQualityMenu();
 }
 
 // Sayfa başlığından dosya adı tahmini — HLS/.txt manifestlerinde başlık metadatası yok,
@@ -874,111 +865,119 @@ function dnPageTitleGuess() {
   return t.slice(0, 150);
 }
 
+// Menü düğmenin altında açılır; sığmıyorsa üstünde. İçerik geldikçe yeniden yerleştirilir.
+function placeMenu(menu, anchor) {
+  const w = menu.offsetWidth, h = menu.offsetHeight, edge = 8;
+  const left = Math.max(edge, Math.min(anchor.right - w, window.innerWidth - w - edge));
+  const below = anchor.bottom + 6;
+  const above = anchor.top - h - 6;
+  const top = below + h <= window.innerHeight - edge ? below
+    : above >= edge ? above
+    : Math.max(edge, window.innerHeight - h - edge);
+  menu.style.left = window.scrollX + left + 'px';
+  menu.style.top = window.scrollY + top + 'px';
+}
+
+// Sayfadaki en büyük görünür video: { el, rect } ya da null
+function biggestVideo() {
+  let best = null;
+  document.querySelectorAll('video').forEach((el) => {
+    const rect = getVisibleMediaRect(el);
+    if (rect && rect.width >= 200 && rect.height >= 110 && (!best || rect.width * rect.height > best.rect.width * best.rect.height)) best = { el, rect };
+  });
+  return best;
+}
+
+// Menü düğmeye tutunur; düğme görünmüyorsa (kısayol, pencere) videonun ya da sayfanın sağ üstüne.
+function menuAnchor() {
+  if (btn.style.display === 'flex') return btn.getBoundingClientRect();
+  const video = biggestVideo();
+  const right = video ? video.rect.right - 8 : window.innerWidth - 16;
+  const top = Math.max(8, Math.min(video ? video.rect.top + 8 : 16, window.innerHeight - 200));
+  return { top, bottom: top, right };
+}
+
 function openQualityMenu(pageUrl, referer) {
   closeQualityMenu();
-  const menu = document.createElement('div');
-  menu.className = 'dn-qmenu';
-  const r = btn.getBoundingClientRect();
-  const menuWidth = 300;
-  let left = window.scrollX + r.right - menuWidth;
-  if (left < window.scrollX + 8) left = window.scrollX + Math.max(8, r.left);
-  if (left + menuWidth > window.scrollX + window.innerWidth - 8) {
-    left = window.scrollX + window.innerWidth - menuWidth - 8;
-  }
-
-  let top = window.scrollY + r.bottom + 4;
-  if (r.bottom + 260 > window.innerHeight && r.top > 260) {
-    top = window.scrollY + r.top - 264;
-  }
-
-  menu.style.top = top + 'px';
-  menu.style.left = left + 'px';
-  const preloaded = formatsCache.get(pageKey(pageUrl));
-  const loadingText = (preloaded && preloaded.data) ? '' : DN_I18N.t('q_loading');
-  menu.appendChild(dnEl('div', 'dn-qhead', DN_I18N.t('q_title')));
-  const qbody = dnEl('div', 'dn-qbody');
-  if (loadingText) qbody.appendChild(dnEl('div', 'dn-qload', loadingText));
-  menu.appendChild(qbody);
-  document.documentElement.appendChild(menu);
-  setTimeout(() => document.addEventListener('click', onDocClickForMenu, true), 0);
-
+  const t = (key) => DN_I18N.t(key);
+  const anchor = menuAnchor();
+  const base = () => ({ url: pageUrl, referer: referer || undefined, title: dnPageTitleGuess() || undefined });
   const pick = (quality) => {
-    dnSendMessage({ type: 'DN_DOWNLOAD_VIDEO', url: pageUrl, quality, referer: referer || undefined, title: dnPageTitleGuess() || undefined });
-    toast(DN_I18N.t('toast_video_started'));
     closeQualityMenu();
+    dnRequest({ type: 'DN_DOWNLOAD_VIDEO', ...base(), quality });
+  };
+  const row = (className, icon, parts, onClick) => {
+    const el = dnEl('button', 'dn-row ' + className, [icon && dnIcon(icon), ...parts], { role: 'menuitem' });
+    el.addEventListener('click', onClick);
+    return el;
   };
 
-  // "Tümünü indir": her çözünürlükten bir tane — varsayılan Video klasörüne,
-  // ayrı ayrı onay pencereleri açmadan toplu eklenir.
-  const pickAll = (heights) => {
-    dnSendMessage({
-      type: 'DN_DOWNLOAD_VIDEO_ALL',
-      url: pageUrl,
-      referer: referer || undefined,
-      title: dnPageTitleGuess() || undefined,
-      qualities: (heights || []).map(String)
-    });
-    toast(DN_I18N.t('toast_video_started'));
+  const best = row('dn-best', 'sparkles', [dnEl('span', 'dn-label', t('q_best'))], () => pick('best'));
+  let heights = [];
+  // Her çözünürlükten birer tane: ayrı ayrı onay pencereleri açmadan toplu eklenir
+  const all = row('', 'layers', [dnEl('span', 'dn-label', t('q_all'))], () => {
     closeQualityMenu();
-  };
+    dnRequest({ type: 'DN_DOWNLOAD_VIDEO_ALL', ...base(), qualities: heights.map(String) });
+  });
+  all.hidden = true;
+  const close = dnEl('button', 'dn-tool', dnIcon('x'), { title: t('close'), 'aria-label': t('close') });
+  close.addEventListener('click', closeQualityMenu);
+  const subtitle = dnEl('span', 'dn-sub', dnPageTitleGuess(), { dir: 'auto' });
+  const list = dnEl('div', 'dn-scroll', [dnEl('span', 'dn-wait'), dnEl('span', 'dn-wait'), dnEl('span', 'dn-wait')], { 'aria-label': t('q_loading') });
+
+  // "En iyi kalite" ve "Yalnız ses" listeyi beklemeden seçilebilir
+  const menu = dnEl('div', 'dn-ui dn-qmenu', [
+    dnEl('div', 'dn-head', [dnEl('span', 'dn-titles', [dnEl('span', 'dn-title', t('q_title')), subtitle]), close]),
+    best,
+    all,
+    list,
+    dnEl('div', 'dn-foot', row('', 'audio', [dnEl('span', 'dn-label', t('q_audio'))], () => pick('audio')))
+  ], { role: 'menu' });
+  menu.dir = DN_I18N.rtl ? 'rtl' : 'ltr';
+  document.documentElement.appendChild(menu);
+  placeMenu(menu, anchor);
+  setTimeout(() => { if (menu.isConnected) document.addEventListener('click', onDocClickForMenu, true); }, 0);
 
   fetchFormats(pageUrl, (data) => {
-    const body = menu.querySelector('.dn-qbody');
-    if (!body) return;
-    body.textContent = '';
-    // Kalite satırı kurucusu: data-q + etiket + opsiyonel boyut rozeti
-    const addRow = (q, label, sizeBytes, extraClass) => {
-      const row = dnEl('div', 'dn-qitem' + (extraClass ? ' ' + extraClass : ''));
-      row.dataset.q = q;
-      row.appendChild(dnEl('span', '', label));
-      if (sizeBytes) row.appendChild(dnEl('span', 'dn-qsize', '~' + fmtBytes(sizeBytes)));
-      body.appendChild(row);
-    };
+    if (!menu.isConnected) return;
     const variants = (data && data.variants) || [];
     const qualities = (data && data.qualities) || [];
-    // "Tümünü indir" satırı: mevcut çözünürlükler (her birinden bir kalite).
-    const allHeights = (data && data.heights && data.heights.length)
-      ? data.heights
-      : [...new Set(qualities.map(q => q.height))];
-    // Menünün EN ÜSTÜNDE dursun.
-    if (!(data && data.error) && allHeights.length > 1) {
-      addRow('__all__', DN_I18N.t('g_download_all'), 0, 'dn-qall');
-    }
-    addRow('best', DN_I18N.t('q_best'));
-    if (data && data.error) {
-      body.appendChild(dnEl('div', 'dn-qnote', DN_I18N.t('q_error')));
-    } else if (variants.length) {
-      // Aynı çözünürlüğün her format varyantı (ör. 1080p MP4·AV1 küçük, 1080p MP4·H.264 büyük):
-      // kapsayıcı + codec + boyut göster; seçilince tam o format_id iner.
-      variants.forEach(v => {
-        const meta = [v.container, v.vcodec].filter(Boolean).join(' · ');
-        addRow('fmt:' + v.formatId, `${v.height}p${qLabel(v.height)}${meta ? ' · ' + meta : ''}`, v.size);
-      });
+    heights = data && data.heights && data.heights.length ? data.heights : [...new Set(qualities.map((q) => q.height))];
+    const size = (n) => (n > 0 ? dnEl('span', 'dn-size', '~' + dnBytes(n)) : null);
+
+    if (!data || data.error) {
+      list.replaceChildren(dnEl('span', 'dn-note', t('q_error')));
     } else {
-      qualities.forEach(q => {
-        addRow(String(q.height), `${q.height}p${qLabel(q.height)}`, q.size);
-      });
+      // Aynı çözünürlük birden çok biçimde olabilir (ör. küçük AV1, büyük H.264): seçilince tam o iner
+      const rows = variants.length
+        ? variants.map((v) => ({ id: 'fmt:' + v.formatId, height: v.height, size: v.size, meta: [v.container, v.vcodec].filter(Boolean).join(' · ') }))
+        : qualities.map((q) => ({ id: String(q.height), height: q.height, size: q.size, meta: '' }));
+      list.replaceChildren(...rows.map((q) => row('', null, [
+        dnEl('span', 'dn-label', q.height + 'p'),
+        qMark(q.height) && dnEl('span', 'dn-mark', qMark(q.height)),
+        dnEl('span', 'dn-meta', q.meta),
+        size(q.size)
+      ], () => pick(q.id))));
+      const top = qualities[0] || rows[0];
+      if (top) best.append(dnEl('span', 'dn-mark', qMark(top.height) || top.height + 'p'), size(top.size) || '');
     }
-    addRow('audio', DN_I18N.t('q_audio'), 0, 'dn-qaudio');
-    // yt-dlp, HLS manifestlerine dosya adından jenerik başlık verir (master/index/
-    // playlist...). Bunları menüde göstermek kafa karıştırır — yalnızca anlamlı başlıkları göster.
-    const genericTitle = /^(master|index|playlist|chunklist|manifest|stream|video|hls)$/i;
-    if (data && data.title && !genericTitle.test(String(data.title).trim())) {
-      const t = document.createElement('div');
-      t.className = 'dn-qtitle';
-      t.textContent = data.title;
-      menu.appendChild(t);
-    }
-    body.querySelectorAll('.dn-qitem').forEach(el => el.addEventListener('click', () => {
-      if (el.dataset.q === '__all__') pickAll(allHeights);
-      else pick(el.dataset.q);
-    }));
+    list.removeAttribute('aria-label');
+
+    all.hidden = !data || !!data.error || heights.length < 2;
+    // yt-dlp, HLS manifestlerine dosya adından jenerik başlık verir (master, index…): gösterme
+    const generic = /^(master|index|playlist|chunklist|manifest|stream|video|hls)$/i;
+    if (data && data.title && !generic.test(String(data.title).trim())) subtitle.textContent = data.title;
+    placeMenu(menu, anchor);
   }, referer);
 }
 
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeQualityMenu(); });
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  closeQualityMenu();
+  closePanel();
+});
 
-// ---- Grabber panel (scan page for media) ----
+// ---- Sayfadaki dosyalar ----
 // Dosya türü grupları — uygulamadaki Medya Yakalayıcı filtresiyle aynı kategoriler
 const DN_TYPE_GROUPS = {
   video: ['mp4', 'mkv', 'avi', 'mov', 'webm', 'flv', 'm4v', '3gp', '3gpp', 'wmv', 'asf', 'm3u8', 'mpd', 'f4m'],
@@ -988,12 +987,13 @@ const DN_TYPE_GROUPS = {
   archive: ['zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'iso'],
   program: ['exe', 'msi', 'apk', 'dmg', 'deb']
 };
-function dnTypeLabel(tkey) { return DN_I18N.t('type_' + tkey); }
+// Panelde ve süzgeçlerde türlerin sırası
+const DN_TYPES = [...Object.keys(DN_TYPE_GROUPS), 'other'];
 
 function typeOfUrl(u) {
   try {
     const p = new URL(u, location.href).pathname;
-    const ext = (p.includes('.') ? p.split('.').pop() : '').toLowerCase().split('?')[0];
+    const ext = (p.includes('.') ? p.split('.').pop() : '').toLowerCase();
     for (const t in DN_TYPE_GROUPS) { if (DN_TYPE_GROUPS[t].includes(ext)) return t; }
   } catch (e) { /* ignore */ }
   return 'other';
@@ -1002,157 +1002,254 @@ function typeOfUrl(u) {
 function fileName(url) {
   try {
     const u = new URL(url, location.href);
-    return decodeURIComponent((u.pathname.split('/').pop() || u.hostname).split('?')[0]) || url;
+    const name = u.pathname.split('/').filter(Boolean).pop() || u.hostname;
+    try { return decodeURIComponent(name); } catch (e) { return name; }
   } catch (e) { return url; }
+}
+function hostName(url) {
+  try { return new URL(url, location.href).hostname.replace(/^www\./, ''); } catch (e) { return ''; }
 }
 
 function collectPageMedia(cb) {
   const map = new Map(); // url -> type
-  const add = (u, type) => { if (u && !map.has(u)) map.set(u, type || typeOfUrl(u)); };
+  const add = (u, type) => { if (/^https?:/i.test(u || '') && !map.has(u)) map.set(u, type || typeOfUrl(u)); };
   document.querySelectorAll('video, audio, source').forEach((el) => {
-    const u = el.currentSrc || el.src;
-    if (u && !u.startsWith('blob:')) {
-      const parentTag = el.tagName === 'SOURCE' && el.parentElement ? el.parentElement.tagName : el.tagName;
-      add(u, parentTag === 'AUDIO' ? 'audio' : 'video');
-    }
+    // <picture> içindeki <source> bir resimdir, adresi de srcset'tedir: onu <img> verir
+    const parentTag = el.tagName === 'SOURCE' && el.parentElement ? el.parentElement.tagName : el.tagName;
+    if (parentTag !== 'PICTURE') add(el.currentSrc || el.src, parentTag === 'AUDIO' ? 'audio' : 'video');
   });
   document.querySelectorAll('img').forEach((el) => {
     const r = el.getBoundingClientRect();
-    if (r.width >= 200 && r.height >= 200 && el.src) add(el.src, 'image');
+    if (r.width < 200 || r.height < 200) return;
+    // Galerilerde küçük resim, büyüğüne bağlantı verir: büyüğü alınır
+    const link = el.closest('a[href]');
+    add(link && typeOfUrl(link.href) === 'image' ? link.href : el.currentSrc || el.src, 'image');
+  });
+  document.querySelectorAll('meta[property="og:video"], meta[property="og:video:secure_url"], meta[property="og:audio"]').forEach((m) => {
+    if (typeOfUrl(m.content) !== 'other') add(m.content);
   });
   document.querySelectorAll('a[href]').forEach((a) => {
-    if (/\.(mp4|mkv|webm|avi|mov|flv|m4v|3gp|wmv|mp3|m4a|flac|wav|ogg|opus|wma|zip|rar|7z|tar|gz|bz2|pdf|doc|docx|xls|xlsx|ppt|pptx|exe|msi|iso|apk|dmg|deb)(\?|$)/i.test(a.href)) add(a.href);
+    if (a.hasAttribute('download') || /\.(mp4|mkv|webm|avi|mov|flv|m4v|3gp|wmv|mp3|m4a|flac|wav|ogg|opus|wma|zip|rar|7z|tar|gz|bz2|pdf|doc|docx|xls|xlsx|ppt|pptx|epub|exe|msi|iso|apk|dmg|deb)(\?|$)/i.test(a.href)) add(a.href);
   });
+  const entries = () => Array.from(map, ([url, type]) => ({ url, type }));
+  if (window !== window.top) { cb(entries()); return; } // sekmenin akışlarını üst çerçeve sorar
   dnSendMessage({ type: 'DN_GET_STREAMS' }, (resp) => {
     // Ağdan yakalanan akışlar (m3u8/googlevideo) uzantısız olabilir -> video say
     if (resp && resp.streams) resp.streams.forEach((u) => add(u, 'video'));
-    cb(Array.from(map, ([url, type]) => ({ url, type })));
+    cb(entries());
   });
 }
 
-function openPanel(entries) {
-  document.querySelector('.dn-panel')?.remove();
-  const panel = document.createElement('div');
-  panel.className = 'dn-panel';
+// Açık panel: { el, add(entries) }. İçteki çerçevelerin dosyaları sonradan eklenir.
+let panel = null;
+function closePanel() {
+  if (panel) panel.el.remove();
+  panel = null;
+}
 
-  // Tür filtresi: yalnızca sayfada bulunan türler için chip göster, tümü seçili başlar
-  const presentTypes = Array.from(new Set(entries.map((it) => it.type)));
-  const activeTypes = new Set(presentTypes);
+// navigator.clipboard yalnız https sayfalarda var
+function copyText(text) {
+  const area = dnEl('textarea');
+  area.value = text;
+  area.style.cssText = 'position:fixed;top:0;left:0;opacity:0';
+  document.documentElement.appendChild(area);
+  area.select();
+  document.execCommand('copy');
+  area.remove();
+}
 
-  const header = dnEl('div', 'dn-panel-h');
-  header.appendChild(dnEl('span', '', 'DeepNode Grabber (' + entries.length + ')'));
-  const closeX = dnEl('span', 'dn-x', '×');
-  closeX.setAttribute('role', 'button');
-  closeX.setAttribute('aria-label', DN_I18N.t('g_close'));
-  header.appendChild(closeX);
-  panel.appendChild(header);
+function dnCheckbox(checked, label) {
+  const input = dnEl('input', '', null, { type: 'checkbox', 'aria-label': label });
+  input.checked = checked;
+  return { input, el: dnEl('span', 'dn-pick', [input, dnEl('span', 'dn-box', dnIcon('check'))]) };
+}
 
-  // Sürüklenebilir panel başlığı (Grabber)
-  let pDragging = false, pStartX = 0, pStartY = 0, pInitLeft = 0, pInitTop = 0;
-  header.addEventListener('mousedown', (e) => {
-    if (e.target && e.target.classList.contains('dn-x')) return;
-    pDragging = true;
-    pStartX = e.clientX;
-    pStartY = e.clientY;
-    const rect = panel.getBoundingClientRect();
-    pInitLeft = rect.left;
-    pInitTop = rect.top;
-    panel.style.right = 'auto';
-    panel.style.left = pInitLeft + 'px';
-    panel.style.top = pInitTop + 'px';
+function openPanel(first) {
+  closePanel();
+  const t = (key) => DN_I18N.t(key);
+  const files = new Map(); // url -> { url, type, picked, row, input }
+  const off = new Set();   // süzgeçte kapatılan türler
 
-    const onPDragMove = (ev) => {
-      if (!pDragging) return;
-      ev.preventDefault();
-      panel.style.left = Math.max(0, Math.min(window.innerWidth - 360, pInitLeft + (ev.clientX - pStartX))) + 'px';
-      panel.style.top = Math.max(0, Math.min(window.innerHeight - 80, pInitTop + (ev.clientY - pStartY))) + 'px';
-    };
-    const onPDragEnd = () => {
-      pDragging = false;
-      window.removeEventListener('mousemove', onPDragMove, true);
-      window.removeEventListener('mouseup', onPDragEnd, true);
-    };
-    window.addEventListener('mousemove', onPDragMove, true);
-    window.addEventListener('mouseup', onPDragEnd, true);
+  const count = dnEl('span', 'dn-sub');
+  const close = dnEl('button', 'dn-tool', dnIcon('x'), { title: t('close'), 'aria-label': t('close') });
+  close.addEventListener('click', closePanel);
+  const copy = dnEl('button', 'dn-tool', dnIcon('copy'), { title: t('copy_links'), 'aria-label': t('copy_links') });
+  const head = dnEl('div', 'dn-head', [
+    dnEl('span', 'dn-logo', dnIcon('download')),
+    dnEl('span', 'dn-titles', [dnEl('span', 'dn-title', t('g_title')), count]),
+    copy,
+    close
+  ]);
+  const query = dnEl('input', '', null, { type: 'text', placeholder: t('search'), 'aria-label': t('search') });
+  const finder = dnEl('label', 'dn-find', [dnIcon('search'), query]);
+  const types = dnEl('div', 'dn-types');
+  const list = dnEl('div', 'dn-scroll');
+  const everything = dnCheckbox(true, t('g_all'));
+  const go = dnEl('button', 'dn-go');
+  const bottom = dnEl('div', 'dn-bottom', [dnEl('label', 'dn-all', [everything.el, t('g_all')]), go]);
+  const el = dnEl('div', 'dn-ui dn-panel', [head, finder, types, list, bottom], { role: 'dialog', 'aria-label': t('g_title') });
+  el.dir = DN_I18N.rtl ? 'rtl' : 'ltr';
+
+  const matches = (f) => !off.has(f.type) && f.words.includes(query.value.trim().toLowerCase());
+  const visible = () => [...files.values()].filter(matches);
+  const picked = () => visible().filter((f) => f.picked);
+
+  function refresh() {
+    const n = picked().length;
+    count.textContent = location.hostname.replace(/^www\./, '');
+    files.forEach((f) => { f.row.hidden = !matches(f); f.input.checked = f.picked; });
+    go.textContent = DN_I18N.n('g_download', n);
+    go.disabled = !n;
+    everything.input.checked = n > 0 && n === visible().length;
+    bottom.hidden = copy.hidden = !files.size;
+    copy.disabled = !n;
+    finder.hidden = files.size < 8;
+  }
+
+  function drawTypes() {
+    const present = DN_TYPES.map((type) => [type, [...files.values()].filter((f) => f.type === type).length]).filter(([, n]) => n);
+    types.hidden = present.length < 2;
+    types.replaceChildren(...present.map(([type, n]) => {
+      const chip = dnEl('button', 'dn-type', [dnIcon(type), `${t('type_' + type)} ${n}`], { 'aria-pressed': String(!off.has(type)) });
+      chip.addEventListener('click', () => {
+        if (!off.delete(type)) off.add(type);
+        chip.setAttribute('aria-pressed', String(!off.has(type)));
+        refresh();
+      });
+      return chip;
+    }));
+  }
+
+  function fileRow(file) {
+    const box = dnCheckbox(true, fileName(file.url));
+    box.input.addEventListener('change', () => { file.picked = box.input.checked; refresh(); });
+    const thumb = dnEl('span', 'dn-thumb', dnIcon(file.type));
+    if (file.type === 'image') {
+      const img = dnEl('img', '', null, { alt: '' });
+      img.addEventListener('load', () => thumb.replaceChildren(img));
+      img.src = file.url;
+    }
+    const get = dnEl('button', 'dn-tool', dnIcon('download'), { title: t('btn_download'), 'aria-label': t('btn_download') });
+    get.addEventListener('click', (e) => {
+      e.preventDefault(); // satır bir <label>: seçimi değiştirmesin
+      dnRequest({ type: 'DN_DOWNLOAD', url: file.url, referer: location.href }, (ok) => {
+        if (!ok) return;
+        get.classList.add('dn-done');
+        get.replaceChildren(dnIcon('check'));
+      });
+    });
+    file.input = box.input;
+    file.row = dnEl('label', 'dn-file', [
+      box.el,
+      thumb,
+      dnEl('span', 'dn-titles', [dnEl('span', 'dn-name', fileName(file.url), { title: file.url, dir: 'auto' }), dnEl('span', 'dn-sub', hostName(file.url))]),
+      get
+    ]);
+  }
+
+  function add(entries) {
+    entries.forEach(({ url, type }) => {
+      if (files.has(url) || !DN_TYPES.includes(type)) return;
+      const file = { url, type, picked: true, words: (fileName(url) + ' ' + url).toLowerCase() };
+      fileRow(file);
+      files.set(url, file);
+    });
+    const sorted = [...files.values()].sort((a, b) => DN_TYPES.indexOf(a.type) - DN_TYPES.indexOf(b.type));
+    list.replaceChildren(...(sorted.length ? sorted.map((f) => f.row) : [dnEl('div', 'dn-empty', [
+      dnIcon('search'), dnEl('span', 'dn-title', t('g_empty')), dnEl('span', 'dn-sub', t('g_empty_note'))
+    ])]));
+    drawTypes();
+    refresh();
+  }
+
+  everything.input.addEventListener('change', () => {
+    visible().forEach((f) => { f.picked = everything.input.checked; });
+    refresh();
+  });
+  query.addEventListener('input', refresh);
+  // Sitenin klavye kısayolları aramaya yazılanı kapmasın
+  ['keydown', 'keyup', 'keypress'].forEach((name) => query.addEventListener(name, (e) => { if (e.key !== 'Escape') e.stopPropagation(); }));
+  copy.addEventListener('click', () => {
+    copyText(picked().map((f) => f.url).join('\n'));
+    toast(t('copied'), true);
+  });
+  go.addEventListener('click', () => {
+    const urls = picked().map((f) => f.url);
+    go.disabled = true;
+    dnRequest({ type: 'DN_DOWNLOAD_MANY', urls }, (ok) => { if (ok) closePanel(); else go.disabled = false; });
   });
 
-  if (presentTypes.length > 1) {
-    const filters = dnEl('div', 'dn-filters');
-    presentTypes.forEach((t) => {
-      const chip = dnEl('button', 'dn-ft dn-ft-on', dnTypeLabel(t));
-      chip.dataset.t = t;
-      filters.appendChild(chip);
-    });
-    panel.appendChild(filters);
-  }
-
-  const listBody = dnEl('div', 'dn-panel-b');
-  if (entries.length) {
-    entries.forEach((it) => {
-      const row = dnEl('div', 'dn-item');
-      row.dataset.t = it.type;
-      const name = dnEl('span', 'dn-name', fileName(it.url));
-      name.title = it.url;
-      row.appendChild(name);
-      row.appendChild(dnEl('span', 'dn-tag', dnTypeLabel(it.type)));
-      const get = dnEl('button', 'dn-get', DN_I18N.t('g_download'));
-      get.dataset.u = it.url;
-      row.appendChild(get);
-      listBody.appendChild(row);
-    });
-  } else {
-    listBody.appendChild(dnEl('div', 'dn-empty', DN_I18N.t('g_empty')));
-  }
-  panel.appendChild(listBody);
-
-  if (entries.length) {
-    const foot = dnEl('div', 'dn-panel-f');
-    foot.appendChild(dnEl('button', 'dn-all', DN_I18N.t('g_download_all')));
-    panel.appendChild(foot);
-  }
-  document.documentElement.appendChild(panel);
-
-  const visibleUrls = () => entries.filter((it) => activeTypes.has(it.type)).map((it) => it.url);
-
-  const applyFilter = () => {
-    panel.querySelectorAll('.dn-item').forEach((row) => {
-      row.style.display = activeTypes.has(row.dataset.t) ? 'flex' : 'none';
-    });
-    const head = panel.querySelector('.dn-panel-h span');
-    if (head) head.textContent = 'DeepNode Grabber (' + visibleUrls().length + ')';
-    const all = panel.querySelector('.dn-all');
-    if (all && !all.disabled) all.style.display = visibleUrls().length ? '' : 'none';
-  };
-
-  panel.querySelectorAll('.dn-ft').forEach((chip) => chip.addEventListener('click', () => {
-    const t = chip.dataset.t;
-    if (activeTypes.has(t)) { activeTypes.delete(t); chip.classList.remove('dn-ft-on'); }
-    else { activeTypes.add(t); chip.classList.add('dn-ft-on'); }
-    applyFilter();
-  }));
-
-  panel.querySelector('.dn-x').addEventListener('click', () => panel.remove());
-  panel.querySelectorAll('.dn-get').forEach((b) => b.addEventListener('click', () => {
-    dnSendMessage({ type: 'DN_DOWNLOAD', url: b.dataset.u });
-    b.textContent = DN_I18N.t('g_added');
-    b.disabled = true;
-  }));
-  const all = panel.querySelector('.dn-all');
-  if (all) all.addEventListener('click', () => {
-    // Yalnızca aktif filtreden geçen (görünen) dosyaları indir
-    const urls = visibleUrls();
-    if (!urls.length) return;
-    dnSendMessage({ type: 'DN_DOWNLOAD_MANY', urls });
-    all.textContent = DN_I18N.t('g_all_added', { n: urls.length });
-    all.disabled = true;
+  // Başlıktan tutup taşıma
+  head.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    e.preventDefault();
+    const box = el.getBoundingClientRect();
+    const move = (ev) => {
+      const x = Math.max(0, Math.min(window.innerWidth - box.width, box.left + ev.clientX - e.clientX));
+      const y = Math.max(0, Math.min(window.innerHeight - 80, box.top + ev.clientY - e.clientY));
+      el.style.cssText = `right:auto;left:${x}px;top:${y}px`;
+    };
+    const drop = () => {
+      window.removeEventListener('mousemove', move, true);
+      window.removeEventListener('mouseup', drop, true);
+    };
+    window.addEventListener('mousemove', move, true);
+    window.addEventListener('mouseup', drop, true);
   });
+
+  add(first);
+  document.documentElement.appendChild(el);
+  panel = { el, add };
+}
+
+// Pencereden ya da kısayoldan "bu sayfadaki videoyu indir": videosu olan çerçeve yanıtlar.
+const frameTag = Math.random().toString(36).slice(2);
+function pageVideo() {
+  const video = biggestVideo();
+  const stream = dnMasters[0] || dnSniffed[0];
+  if (window === window.top && onVideoSite && isVideoPageUrl(location.href)) return { size: Infinity, open: () => openQualityMenu(location.href) };
+  if (video) return { size: video.rect.width * video.rect.height, open: () => downloadMedia(video.el) };
+  if (stream && window.innerWidth > 200) return { size: 0, open: () => openQualityMenu(stream, location.href) };
+  return null;
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (msg && msg.type === 'DN_SCAN' && !siteBlocked) {
-    collectPageMedia(openPanel);
+  if (!msg) return;
+  if (msg.type === 'DN_PAGE_INFO') {
+    const found = siteBlocked ? null : pageVideo();
+    if (!found) return;
+    // İlk yanıt geçerlidir: küçük reklam videoları asıl oynatıcıya yol versin
+    setTimeout(() => { try { sendResponse({ tag: frameTag }); } catch (e) { /* pencere kapandı */ } }, found.size >= 90000 ? 0 : 200);
+    return true;
   }
-  if (msg && msg.type === 'DN_GET_SELECTION_URLS') {
+  if (msg.type === 'DN_PAGE_VIDEO') {
+    if (msg.tag && msg.tag !== frameTag) return;
+    const found = msg.tag ? pageVideo() : null;
+    if (found) found.open();
+    else if (msg.url) openQualityMenu(msg.url, location.href);
+    else toast(DN_I18N.t('toast_no_video'));
+    return;
+  }
+  if (msg.type === 'DN_SCAN' && !siteBlocked) {
+    // Panel yalnız üst çerçevede açılır; içteki çerçeveler bulduklarını ona yollar
+    if (window === window.top) {
+      collectPageMedia((entries) => {
+        openPanel(entries);
+        dnSendMessage({ type: 'DN_SCAN_FRAMES' });
+      });
+      sendResponse({ ok: true });
+    }
+    return;
+  }
+  if (msg.type === 'DN_SCAN_FRAMES' && window !== window.top && !siteBlocked) {
+    collectPageMedia((entries) => { if (entries.length) dnSendMessage({ type: 'DN_FRAME_FILES', entries }); });
+    return;
+  }
+  if (msg.type === 'DN_FRAME_FILES' && window === window.top) {
+    if (panel) panel.add(msg.entries || []);
+    return;
+  }
+  if (msg.type === 'DN_GET_SELECTION_URLS') {
     const urls = new Set();
     const sel = window.getSelection();
     if (sel && sel.rangeCount > 0) {

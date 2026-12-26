@@ -277,7 +277,13 @@ async fn restart_continues() {
     let site = site(body.clone(), Mode::Plain).await;
     let bench = Bench::new(json!({"globalSpeedLimitKbps": 2000}));
     let item = bench.add(&site.url, "surer.bin", 4).await;
-    sleep(Duration::from_millis(1200)).await;
+    // Yeni derlenmiş programı antivirüs yavaşlatabilir: süre değil ilerleme beklenir
+    for _ in 0..200 {
+        if bench.core.download(&item.id).unwrap().downloaded_bytes > 1_000_000 {
+            break;
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
     bench.core.shutdown();
     let kept = bench.core.download(&item.id).unwrap();
     assert!(kept.downloaded_bytes > 500_000 && kept.status == Status::Paused, "{kept:?}");

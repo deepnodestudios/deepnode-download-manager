@@ -1,8 +1,14 @@
 {
   "extName": {
-    "message": "DeepNode Download Manager - Intégration du Navigateur"
+    "message": "DeepNode Download Manager - Intégration au navigateur"
   },
   "extDesc": {
-    "message": "Capture les téléchargements du navigateur et affiche un bouton Télécharger dans le coin des médias. Fonctionne avec DeepNode Download Manager."
+    "message": "Confie les téléchargements du navigateur à DeepNode et ajoute un bouton aux vidéos. Nécessite DeepNode Download Manager."
+  },
+  "cmdVideo": {
+    "message": "Télécharger la vidéo de cette page"
+  },
+  "cmdFiles": {
+    "message": "Trouver les fichiers de cette page"
   }
 }

@@ -303,12 +303,12 @@ function guessName(url) {
   } catch (e) { return undefined; }
 }
 
-function notify(title, message) {
+function notify(message) {
   try {
     chrome.notifications.create({
       type: 'basic',
       iconUrl: 'icon128.png',
-      title: 'DeepNode — ' + title,
+      title: 'DeepNode',
       message: String(message || '').slice(0, 140)
     });
   } catch (e) { /* ignore */ }
@@ -409,18 +409,20 @@ function wakeApp(url) {
   });
 }
 
+// İndirme eylemleri uygulama isteği aldıysa true döner; kapalıysa uyandırıp false döner.
 async function doDownload(url, referrer) {
-  if (!url) return;
+  if (!url) return false;
   // Streaming sites & HLS/DASH manifests -> let the app grab the real video via yt-dlp
   if (isVideoSite(url) || isManifestUrl(url)) {
     const ok = await sendVideoToApp(url, 'best', isVideoSite(url) ? undefined : referrer);
     if (!ok) wakeApp(url);
-    return;
+    return ok;
   }
   // Explicit user action (context menu / button / grabber): skip the automatic
   // file-type filter — the user asked for this exact file.
   const result = await sendToApp(url, guessName(url), referrer, { explicit: true });
   if (result === 'failed') wakeApp(url);
+  return result !== 'failed';
 }
 
 // Sayfa başlığından site ekini (" - Site", " | Site", " » Site") atıp temizle
@@ -460,7 +462,7 @@ function bestNameFromTab(tabId) {
 }
 
 async function doVideo(url, quality, referer, title, tabId) {
-  if (!url) return;
+  if (!url) return false;
   let name = title || '';
   // Manifest/genel yakalama (referer var): üst sekme başlığı en güvenilir kaynaktır —
   // iframe içinden gelen (embed'e ait) başlığı ez. Bilinen video sitelerinde (referer yok)
@@ -474,12 +476,13 @@ async function doVideo(url, quality, referer, title, tabId) {
   }
   const ok = await sendVideoToApp(url, quality, referer, name || undefined);
   if (!ok) wakeApp(url);
+  return ok;
 }
 
 // "Tümünü indir" akışı: doVideo ile aynı ad çözümlemesini yapar, sonra tüm kaliteleri
 // tek toplu istekte gönderir.
 async function doVideoAll(url, qualities, referer, title, tabId) {
-  if (!url) return;
+  if (!url) return false;
   let name = title || '';
   if (referer && tabId != null) {
     const tabName = await bestNameFromTab(tabId);
@@ -490,6 +493,44 @@ async function doVideoAll(url, qualities, referer, title, tabId) {
   }
   const ok = await sendVideoBatchToApp(url, qualities, referer, name || undefined);
   if (!ok) wakeApp(url);
+  return ok;
+}
+
+async function doMany(urls, referer) {
+  const ok = !!(await postJson('/api/download/prompt-batch', { urls, referer }));
+  if (!ok) wakeApp(urls[0]); // uygulama kapalı: en azından açılsın
+  return ok;
+}
+
+// ---- Sayfadaki video ----
+function askTab(tabId, message, options = {}) {
+  return new Promise((resolve) => {
+    try {
+      chrome.tabs.sendMessage(tabId, message, options, (answer) => { resolve(chrome.runtime.lastError ? null : (answer || null)); });
+    } catch (e) { resolve(null); }
+  });
+}
+
+// Videonun bulunduğu çerçeveyi bulup kalite menüsünü orada açtırır. Hiçbiri yanıtlamazsa ağdan
+// yakalanan yayın kullanılır; o da yoksa kullanıcıya ne yapacağı söylenir.
+async function openPageVideo(tabId, quiet) {
+  const found = await askTab(tabId, { type: 'DN_PAGE_INFO' });
+  if (found) { askTab(tabId, { type: 'DN_PAGE_VIDEO', tag: found.tag }); return true; }
+  const { manifests } = await getStreams(tabId);
+  if (manifests[0]) { askTab(tabId, { type: 'DN_PAGE_VIDEO', url: manifests[0] }, { frameId: 0 }); return true; }
+  if (!quiet) askTab(tabId, { type: 'DN_PAGE_VIDEO' }, { frameId: 0 });
+  return false;
+}
+
+if (chrome.commands && chrome.commands.onCommand) {
+  chrome.commands.onCommand.addListener((command) => {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const tab = tabs && tabs[0];
+      if (!tab || !cfg.enabled || dnIsSiteBlocked(tabHost(tab), cfg.disabledSites)) return;
+      if (command === 'video') openPageVideo(tab.id);
+      if (command === 'files') askTab(tab.id, { type: 'DN_SCAN' }, { frameId: 0 });
+    });
+  });
 }
 
 // ---- Context menu ----
@@ -497,12 +538,12 @@ function buildContextMenus() {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: 'dn-link',
-      title: DN_I18N.t('ctx_download_with'),
+      title: DN_I18N.t('ctx_link'),
       contexts: ['link', 'image', 'video', 'audio']
     });
     chrome.contextMenus.create({
       id: 'dn-video',
-      title: DN_I18N.t('ctx_download_video'),
+      title: DN_I18N.t('ctx_video'),
       contexts: ['page', 'video']
     });
     chrome.contextMenus.create({
@@ -512,7 +553,7 @@ function buildContextMenus() {
     });
     chrome.contextMenus.create({
       id: 'dn-selection',
-      title: DN_I18N.t('ctx_download_selected'),
+      title: DN_I18N.t('ctx_selection'),
       contexts: ['selection']
     });
   });
@@ -528,13 +569,14 @@ function tabHost(tab) {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   // Site engelleme: kullanıcı bu siteyi kapattıysa menü eylemleri çalışmaz
   if (dnIsSiteBlocked(tabHost(tab), cfg.disabledSites)) {
-    notify('DeepNode', DN_I18N.t('notif_site_disabled'));
+    notify(DN_I18N.t('notif_site_off'));
     return;
   }
   if (info.menuItemId === 'dn-link') {
     doDownload(info.srcUrl || info.linkUrl, info.pageUrl || (tab && tab.url));
   } else if (info.menuItemId === 'dn-video') {
     const pageUrl = info.pageUrl || (tab && tab.url);
+    if (tab && await openPageVideo(tab.id, true)) return; // kaliteyi kullanıcı seçer
     if (isVideoSite(pageUrl)) {
       // yt-dlp'nin kendi çıkarıcısı olan siteler (YouTube vb.): sayfa URL'sini ver
       doVideo(pageUrl, 'best', undefined, undefined, tab && tab.id);
@@ -546,7 +588,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       doVideo(manifest || pageUrl, 'best', pageUrl, undefined, tab && tab.id);
     }
   } else if (info.menuItemId === 'dn-scan' && tab) {
-    chrome.tabs.sendMessage(tab.id, { type: 'DN_SCAN' });
+    askTab(tab.id, { type: 'DN_SCAN' }, { frameId: 0 });
   } else if (info.menuItemId === 'dn-selection' && tab) {
     chrome.tabs.sendMessage(tab.id, { type: 'DN_GET_SELECTION_URLS' }, async (response) => {
       let urls = (response && response.urls) || [];
@@ -555,10 +597,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         if (matches) urls = matches;
       }
       if (urls.length > 0) {
-        // postJson hata FIRLATMAZ, başarısızlıkta null döner (eski try/catch
-        // yedeği hiç çalışmıyordu; uygulama kapalıyken menü hiçbir şey yapmıyordu).
-        const res = await postJson('/api/download/prompt-batch', { urls, referer: tab.url });
-        if (!res) wakeApp(urls[0]);
+        if (await doMany(urls, tab.url)) notify(DN_I18N.n('notif_links', urls.length));
       }
     });
   }
@@ -927,7 +966,8 @@ async function handleDownloadItem(item, suggest) {
     if (result === 'accepted' || result === 'prompted') {
       dropBrowserCopy();
       trackCapture(url);
-      notify(DN_I18N.t('notif_captured'), name || url);
+      // Onay penceresi açıldıysa uygulama zaten öndedir; sessizce alındıysa haber ver
+      if (result === 'accepted') notify(DN_I18N.t('notif_captured', { name: name || url }));
     } else if (browserCancelled) {
       // DDM alamadı ama tarayıcı kopyası iptal edildi: dosya kaybolmasın,
       // tarayıcıda yeniden başlat (bu indirme tekrar yakalanmaz).
@@ -1030,6 +1070,9 @@ chrome.runtime.onConnect.addListener((port) => {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) return;
+  const reply = (action) => action.catch(() => false).then((ok) => {
+    try { sendResponse({ ok }); } catch (e) { /* sayfa kapandı */ }
+  });
   if (msg.type === 'DN_MODS') {
     heldMods = { Alt: !!msg.mods.Alt, Control: !!msg.mods.Control, Shift: !!msg.mods.Shift };
     // A click made while the bypass key is held: remember it (with persistence)
@@ -1041,18 +1084,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
   if (msg.type === 'DN_DOWNLOAD') {
-    doDownload(msg.url, msg.referer || (sender && sender.tab && sender.tab.url) || null);
-    sendResponse({ ok: true });
+    reply(doDownload(msg.url, msg.referer || (sender && sender.tab && sender.tab.url) || null));
     return true;
   }
   if (msg.type === 'DN_DOWNLOAD_VIDEO') {
-    doVideo(msg.url, msg.quality, msg.referer, msg.title, sender && sender.tab && sender.tab.id);
-    sendResponse({ ok: true });
+    reply(doVideo(msg.url, msg.quality, msg.referer, msg.title, sender && sender.tab && sender.tab.id));
     return true;
   }
   if (msg.type === 'DN_DOWNLOAD_VIDEO_ALL') {
-    doVideoAll(msg.url, msg.qualities, msg.referer, msg.title, sender && sender.tab && sender.tab.id);
-    sendResponse({ ok: true });
+    reply(doVideoAll(msg.url, msg.qualities, msg.referer, msg.title, sender && sender.tab && sender.tab.id));
     return true;
   }
   if (msg.type === 'DN_GET_FORMATS') {
@@ -1072,33 +1112,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
   if (msg.type === 'DN_DOWNLOAD_MANY') {
-    (async () => {
-      let n = 0;
-      const many = (Array.isArray(msg.urls) ? msg.urls : []).filter((u) => typeof u === 'string' && /^https?:/i.test(u));
-      // Birden fazla dosya: her biri için ayrı onay penceresi AÇMA. Uygulama en
-      // fazla 12 pencere açtığından fazlası sessizce kayboluyor, gizli ön
-      // indirmeleri ise arka planda boşa iniyordu. Tek toplu indirme penceresi açılır.
-      if (many.length > 1) {
-        const referer = (sender && sender.tab && sender.tab.url) || null;
-        const res = await postJson('/api/download/prompt-batch', { urls: many, referer });
-        if (res) {
-          n = many.length;
-        } else {
-          wakeApp(many[0]); // uygulama kapalı — en azından uyandır
-        }
-        notify('Grabber', DN_I18N.t('notif_grabber_added', { n }));
-        try { sendResponse({ ok: !!res, count: n }); } catch (e) { /* kanal kapandı */ }
-        return;
-      }
-      for (const u of many) {
-        // Eklenti origin'inden gelen eklemelerde sunucu DAİMA onay penceresi açar
-        // ('prompted'); yalnız 'accepted' sayıldığı için bildirim hep "0 eklendi" diyordu.
-        const r = await sendToApp(u, guessName(u), null, { explicit: true });
-        if (r === 'accepted' || r === 'prompted') n++;
-      }
-      notify('Grabber', DN_I18N.t('notif_grabber_added', { n }));
-      sendResponse({ ok: true, count: n });
-    })();
+    // Birden çok dosya tek pencerede sorulur: uygulama en çok 12 onay penceresi açar
+    const urls = (Array.isArray(msg.urls) ? msg.urls : []).filter((u) => typeof u === 'string' && /^https?:/i.test(u));
+    const referer = (sender && sender.tab && sender.tab.url) || null;
+    reply(urls.length > 1 ? doMany(urls, referer) : doDownload(urls[0], referer));
+    return true;
+  }
+  if ((msg.type === 'DN_SCAN_FRAMES' || msg.type === 'DN_FRAME_FILES') && sender && sender.tab) {
+    // Panel üst çerçevede: istek içteki çerçevelere, buldukları üst çerçeveye iletilir
+    askTab(sender.tab.id, msg, msg.type === 'DN_FRAME_FILES' ? { frameId: 0 } : {});
+    return;
+  }
+  if (msg.type === 'DN_OPEN_VIDEO') {
+    reply(openPageVideo(msg.tabId));
+    return true;
+  }
+  if (msg.type === 'DN_APP') {
+    // Pencerenin uygulamaya soruları: süren indirmeler, duraklat/sürdür, uygulamayı öne getir
+    fetchApp(msg.path, { method: msg.post ? 'POST' : 'GET', headers: { 'X-DDM-Ext': '1' } }, 1500)
+      .then(async (r) => ({ ok: r.ok, status: r.status, data: r.ok ? await r.json().catch(() => null) : null }))
+      .catch(() => ({ ok: false }))
+      .then((answer) => { try { sendResponse(answer); } catch (e) { /* pencere kapandı */ } });
     return true;
   }
   if (msg.type === 'DN_GET_STREAMS') {

@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::capture::Prompt;
-use crate::item::{lenient, Headers, Item};
+use crate::item::{lenient, Headers, Item, Status};
 use crate::queue::{AddRequest, AppEvent, Core};
 use crate::security::{is_extension, is_local_host, is_local_origin, settings_for_extension};
 use crate::video;
@@ -158,6 +158,9 @@ fn router(ctx: Ctx) -> Router {
         .route("/api/handshake", get(handshake))
         .route("/api/settings", get(settings))
         .route("/api/extension/status", get(extension_status))
+        .route("/api/extension/downloads", get(extension_downloads))
+        .route("/api/extension/downloads/{id}/{action}", post(extension_act))
+        .route("/api/extension/open", post(extension_open))
         .route("/api/video/formats", post(formats))
         .route("/api/download/add", post(add))
         .route("/api/download/video", post(add_video))
@@ -225,6 +228,50 @@ async fn extension_status(State(ctx): State<Ctx>) -> Json<Value> {
         "expected": status.expected, "reported": status.reported, "lastSeenAt": status.last_seen_at,
         "seen": status.last_seen_at > 0, "stale": status.stale(),
     }))
+}
+
+/// Eklentinin penceresinde gösterilen en çok indirme
+const SHOWN: usize = 3;
+
+fn only_extension(headers: &HeaderMap) -> Result<(), (StatusCode, Json<Value>)> {
+    if from_extension(headers) { Ok(()) } else { Err(refuse(StatusCode::FORBIDDEN, "Forbidden")) }
+}
+
+/// Bitmemiş indirmeler: sürenler önce. Adres ve klasör verilmez, yalnız pencerede görünenler.
+async fn extension_downloads(State(ctx): State<Ctx>, headers: HeaderMap) -> Reply {
+    only_extension(&headers)?;
+    let order = |i: &Item| match i.status {
+        Status::Downloading | Status::Merging => Some(0),
+        Status::Queued => Some(1),
+        Status::Paused => Some(2),
+        Status::Error => Some(3),
+        Status::Completed | Status::Canceled => None,
+    };
+    let mut items: Vec<_> = ctx.core.downloads().into_iter().filter(|i| !i.preflight).filter_map(|i| Some((order(&i)?, i))).collect();
+    items.sort_by_key(|(order, _)| *order);
+    let shown = items.iter().take(SHOWN).map(|(_, i)| {
+        json!({
+            "id": i.id, "name": i.filename, "status": i.status.name(), "percent": i.percent,
+            "received": i.downloaded_bytes, "size": i.total_size, "speed": i.speed, "eta": i.eta,
+        })
+    });
+    Ok(Json(json!({ "items": shown.collect::<Vec<_>>(), "count": items.len() })))
+}
+
+async fn extension_act(State(ctx): State<Ctx>, headers: HeaderMap, Path((id, action)): Path<(String, String)>) -> Reply {
+    only_extension(&headers)?;
+    match action.as_str() {
+        "resume" => ctx.core.start(&id, true),
+        "pause" => ctx.core.pause(&id),
+        _ => return Err(refuse(StatusCode::NOT_FOUND, "Unknown action")),
+    }
+    Ok(Json(json!({ "success": true })))
+}
+
+async fn extension_open(State(ctx): State<Ctx>, headers: HeaderMap) -> Reply {
+    only_extension(&headers)?;
+    ctx.core.emit(crate::AppEvent::ShowWindow);
+    Ok(Json(json!({ "success": true })))
 }
 
 async fn formats(State(ctx): State<Ctx>, Json(body): Json<Body>) -> Reply {

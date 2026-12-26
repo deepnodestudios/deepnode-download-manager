@@ -3,6 +3,12 @@
     "message": "DeepNode Download Manager - Integrasi Browser"
   },
   "extDesc": {
-    "message": "Menangkap unduhan browser dan menampilkan tombol Unduh di sudut media. Bekerja dengan DeepNode Download Manager."
+    "message": "Meneruskan unduhan browser ke DeepNode dan menampilkan tombol unduh di video. Memerlukan DeepNode Download Manager."
+  },
+  "cmdVideo": {
+    "message": "Unduh video di halaman ini"
+  },
+  "cmdFiles": {
+    "message": "Cari file di halaman ini"
   }
 }

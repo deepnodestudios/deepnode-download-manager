@@ -8,12 +8,13 @@ corner of media (video/audio/image), and offers a **Grabber** panel that collect
 downloadable link on the page.
 
 ## Features
-- **Download button on media** – appears in the top-right corner when you hover a video/image.
-- **Browser download capture** – when the browser starts downloading a file, the extension cancels it and adds it to the DeepNode queue (can be toggled off).
-- **Context menu** – "Download with DeepNode" on links, images and videos.
-- **Grabber** – "Scan this page for media" lists all media on the page; download individually or all at once.
-- **YouTube & similar sites** – on YouTube, Vimeo, TikTok, Twitch etc., the corner button (or right-click → "Download this video") sends the page URL to the app; the app downloads the video with `yt-dlp` (merging audio+video when needed).
-- **Stream (HLS/blob) fallback** – on other sites where blob videos can't be fetched directly, it uses the .m3u8/.mp4 stream URL captured from the network.
+- **Download button on videos** – appears in the corner when you point at a video. Drag it anywhere or hide it for the page. Clicking lists the resolutions with their real sizes.
+- **Popup** – shows running downloads, pauses and resumes them, and brings the app to the front (DeepNode 2.1 and later).
+- **Download the video / find files on this page** – from the popup, the context menu or a shortcut (Ctrl+Shift+1 and Ctrl+Shift+2, changeable in the browser). Files can be filtered by type, searched, copied as links and downloaded one by one or together.
+- **Catching browser downloads** – DeepNode takes over when the browser starts a download (can be turned off). Hold Shift while clicking to let the browser do it.
+- **Per-site switch** – one tap keeps it quiet on a site.
+- **Stream fallback (HLS/DASH)** – uses the stream seen on the network when a video has no direct address.
+- 14 languages, light and dark theme.
 
 ## How YouTube / video sites work
 The app downloads videos from sites like YouTube with **yt-dlp**. On your first video

@@ -3,6 +3,12 @@
     "message": "DeepNode Download Manager - 浏览器集成"
   },
   "extDesc": {
-    "message": "捕获浏览器下载，并在媒体角落显示下载按钮。与 DeepNode Download Manager 配合使用。"
+    "message": "把浏览器的下载交给 DeepNode，并在视频上显示下载按钮。需要配合 DeepNode Download Manager 使用。"
+  },
+  "cmdVideo": {
+    "message": "下载本页视频"
+  },
+  "cmdFiles": {
+    "message": "抓取本页文件"
   }
 }

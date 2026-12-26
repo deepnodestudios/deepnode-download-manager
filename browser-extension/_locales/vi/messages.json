@@ -1,8 +1,14 @@
 {
   "extName": {
-    "message": "DeepNode Download Manager - Tích hợp Trình duyệt"
+    "message": "DeepNode Download Manager - Tích hợp trình duyệt"
   },
   "extDesc": {
-    "message": "Bắt các lượt tải xuống của trình duyệt và hiển thị nút Tải xuống ở góc media. Hoạt động cùng DeepNode Download Manager."
+    "message": "Chuyển các lượt tải của trình duyệt sang DeepNode và thêm nút tải trên video. Cần có DeepNode Download Manager."
+  },
+  "cmdVideo": {
+    "message": "Tải video trên trang này"
+  },
+  "cmdFiles": {
+    "message": "Tìm file trên trang này"
   }
 }

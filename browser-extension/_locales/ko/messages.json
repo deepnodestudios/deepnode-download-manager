@@ -1,8 +1,14 @@
 {
   "extName": {
-    "message": "DeepNode Download Manager - 브라우저 통합"
+    "message": "DeepNode Download Manager - 브라우저 연동"
   },
   "extDesc": {
-    "message": "브라우저 다운로드를 가로채고 미디어 모서리에 다운로드 버튼을 표시합니다. DeepNode Download Manager와 함께 작동합니다."
+    "message": "브라우저 다운로드를 DeepNode로 넘기고 동영상에 다운로드 버튼을 표시해요. DeepNode Download Manager가 필요해요."
+  },
+  "cmdVideo": {
+    "message": "이 페이지의 동영상 다운로드"
+  },
+  "cmdFiles": {
+    "message": "이 페이지에서 파일 찾기"
   }
 }

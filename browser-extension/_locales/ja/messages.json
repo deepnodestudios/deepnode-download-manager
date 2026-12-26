@@ -1,8 +1,14 @@
 {
   "extName": {
-    "message": "DeepNode Download Manager - ブラウザ連携"
+    "message": "DeepNode Download Manager - ブラウザー連携"
   },
   "extDesc": {
-    "message": "ブラウザのダウンロードをキャッチし、メディアの隅にダウンロードボタンを表示します。DeepNode Download Manager と連携して動作します。"
+    "message": "ブラウザーのダウンロードをDeepNodeに引き継ぎ、動画にダウンロードボタンを表示します。DeepNode Download Managerが必要です。"
+  },
+  "cmdVideo": {
+    "message": "このページの動画をダウンロード"
+  },
+  "cmdFiles": {
+    "message": "このページのファイルを探す"
   }
 }

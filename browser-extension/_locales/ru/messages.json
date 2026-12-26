@@ -3,6 +3,12 @@
     "message": "DeepNode Download Manager - Интеграция с браузером"
   },
   "extDesc": {
-    "message": "Перехватывает загрузки браузера и показывает кнопку «Скачать» в углу медиа. Работает с DeepNode Download Manager."
+    "message": "Передаёт загрузки браузера в DeepNode и добавляет кнопку «Скачать» на видео. Работает с DeepNode Download Manager."
+  },
+  "cmdVideo": {
+    "message": "Скачать видео с этой страницы"
+  },
+  "cmdFiles": {
+    "message": "Найти файлы на этой странице"
   }
 }

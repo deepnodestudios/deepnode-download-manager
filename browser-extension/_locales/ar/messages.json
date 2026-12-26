@@ -1,8 +1,14 @@
 {
   "extName": {
-    "message": "DeepNode Download Manager - تكامل المتصفح"
+    "message": "DeepNode Download Manager - التكامل مع المتصفح"
   },
   "extDesc": {
-    "message": "يلتقط تنزيلات المتصفح ويعرض زر تنزيل في زاوية الوسائط. يعمل مع DeepNode Download Manager."
+    "message": "تنقل تنزيلات المتصفح إلى DeepNode وتضيف زر تنزيل إلى مقاطع الفيديو. تعمل مع برنامج DeepNode Download Manager."
+  },
+  "cmdVideo": {
+    "message": "تنزيل فيديو هذه الصفحة"
+  },
+  "cmdFiles": {
+    "message": "البحث عن ملفات هذه الصفحة"
   }
 }

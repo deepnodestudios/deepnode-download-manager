@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extName__",
-  "version": "1.7.1",
+  "version": "2.1.0",
   "description": "__MSG_extDesc__",
   "default_locale": "en",
   "permissions": [
@@ -44,6 +44,20 @@
       "128": "icon128.png"
     }
   },
+  "commands": {
+    "video": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+1"
+      },
+      "description": "__MSG_cmdVideo__"
+    },
+    "files": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+2"
+      },
+      "description": "__MSG_cmdFiles__"
+    }
+  },
   "icons": {
     "16": "icon16.png",
     "32": "icon32.png",
@@ -68,6 +82,7 @@
       ],
       "js": [
         "strings.js",
+        "ui.js",
         "content.js"
       ],
       "css": [

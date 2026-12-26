@@ -3,6 +3,12 @@
     "message": "DeepNode Download Manager - Browser Integration"
   },
   "extDesc": {
-    "message": "Captures browser downloads and shows a Download button in the corner of media. Works with DeepNode Download Manager."
+    "message": "Sends your browser’s downloads to DeepNode and puts a download button on videos. Works with DeepNode Download Manager."
+  },
+  "cmdVideo": {
+    "message": "Download the video on this page"
+  },
+  "cmdFiles": {
+    "message": "Find files on this page"
   }
 }

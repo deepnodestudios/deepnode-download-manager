@@ -759,6 +759,7 @@ impl App {
             }
             AppEvent::SettingsChanged => self.apply_settings(),
             AppEvent::QuitForUpdate => drop(slint::quit_event_loop()),
+            AppEvent::ShowWindow => self.show_window(),
             AppEvent::ServerReady(port) => log::info!("sunucu hazır: {port}"),
             AppEvent::ServerFailed(e) => {
                 log::error!("sunucu açılamadı: {e}");
