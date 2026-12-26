@@ -7,9 +7,17 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      release:
+        description: 'Only test upgrading to this release (a draft works too), e.g. v2.0.0'
+        default: ''
+
+permissions:
+  contents: read
 
 jobs:
   build-windows:
+    if: ${{ !inputs.release }}
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -81,3 +89,43 @@ jobs:
             dist_rust/*Setup*.exe
             dist_rust/SHA256SUMS.txt
           if-no-files-found: error
+
+  # Kullanıcılardaki gerçek 1.7.1'i kurup üstüne yeni sürümü kurar. Yayından önce imzalı taslağı
+  # denemek için: gh workflow run build.yml -f release=v2.0.0
+  upgrade-from-electron:
+    needs: build-windows
+    if: ${{ !cancelled() && (inputs.release || needs.build-windows.result == 'success') }}
+    runs-on: windows-latest
+    permissions:
+      contents: write # taslak sürümler yalnız bu yetkiyle görünür
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [user, machine]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download the built installer
+        if: ${{ !inputs.release }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: deepnode-download-manager-setup-unsigned
+          path: new
+
+      - name: Upgrade
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RELEASE) { gh release download $env:RELEASE --repo $env:GITHUB_REPOSITORY --pattern '*Setup*.exe' --dir new }
+          gh release download v1.7.1 --repo $env:GITHUB_REPOSITORY --pattern '*Setup*.exe' --pattern SHA256SUMS.txt --dir old
+          $old = Get-Item old/*Setup*.exe
+          $new = Get-Item new/*Setup*.exe
+          $sum = (Get-Content old/SHA256SUMS.txt -Raw).Split(' ')[0].Trim().ToLower()
+          if ((Get-FileHash $old -Algorithm SHA256).Hash.ToLower() -ne $sum) { throw 'v1.7.1 SHA-256 mismatch' }
+          Get-FileHash $new -Algorithm SHA256 | Format-List
+          ./rust/installer/upgrade-test.ps1 -Old $old -New $new -Scope ${{ matrix.scope }}
