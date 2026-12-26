@@ -398,15 +398,10 @@ async function getVideoFormats(url, referer) {
   }
 }
 
+// Uygulamayı açar. Adres etkin sekmeye verilir: sayfa yerinde kalır, tarayıcı "DeepNode açılsın mı?"
+// diye sorar. (Arka planda açılan sekmede bu soruyu kimse görmüyordu.)
 function wakeApp(url) {
-  const customUrl = 'deepnode://add?url=' + encodeURIComponent(url);
-  chrome.tabs.create({ url: customUrl, active: false }, (tab) => {
-    if (tab && tab.id) {
-      setTimeout(() => {
-        try { chrome.tabs.remove(tab.id); } catch (e) {}
-      }, 1500);
-    }
-  });
+  chrome.tabs.update({ url: 'deepnode://add?url=' + encodeURIComponent(url) }, () => { void chrome.runtime.lastError; });
 }
 
 // İndirme eylemleri uygulama isteği aldıysa true döner; kapalıysa uyandırıp false döner.
@@ -1127,7 +1122,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     reply(openPageVideo(msg.tabId));
     return true;
   }
-  if (msg.type === 'DN_APP') {
+  if (msg.type === 'DN_APP' && String(msg.path).startsWith('/api/extension/')) {
     // Pencerenin uygulamaya soruları: süren indirmeler, duraklat/sürdür, uygulamayı öne getir
     fetchApp(msg.path, { method: msg.post ? 'POST' : 'GET', headers: { 'X-DDM-Ext': '1' } }, 1500)
       .then(async (r) => ({ ok: r.ok, status: r.status, data: r.ok ? await r.json().catch(() => null) : null }))
