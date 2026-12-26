@@ -105,6 +105,8 @@ jobs:
       fail-fast: false
       matrix:
         scope: [user, machine]
+        # Boş: doğrudan 1.7.1'den; doluysa önce o sürüme, sonra yenisine geçilir
+        via: ['', v2.0.0]
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE: ${{ inputs.release }}
@@ -131,4 +133,9 @@ jobs:
           $sum = (Get-Content old/SHA256SUMS.txt -Raw).Split(' ')[0].Trim().ToLower()
           if ((Get-FileHash $old -Algorithm SHA256).Hash.ToLower() -ne $sum) { throw 'v1.7.1 SHA-256 mismatch' }
           Get-FileHash $new -Algorithm SHA256 | Format-List
-          ./rust/installer/upgrade-test.ps1 -Old $old -New $new -Scope ${{ matrix.scope }}
+          $options = @{ Old = $old; New = $new; Scope = '${{ matrix.scope }}' }
+          if ('${{ matrix.via }}') {
+            gh release download '${{ matrix.via }}' --repo $env:GITHUB_REPOSITORY --pattern '*Setup*.exe' --dir between
+            $options.Between = Get-Item between/*Setup*.exe
+          }
+          ./rust/installer/upgrade-test.ps1 @options

@@ -3,6 +3,8 @@
 param(
     [Parameter(Mandatory)] [string] $Old,
     [Parameter(Mandatory)] [string] $New,
+    # Arada kurulan sürüm: kullanıcı 1.7.1'den buna, bundan da yenisine geçer
+    [string] $Between,
     [Parameter(Mandatory)] [ValidateSet('user', 'machine')] [string] $Scope
 )
 $ErrorActionPreference = 'Stop'
@@ -45,6 +47,14 @@ $data = Join-Path $HOME '.deepnode'
 New-Item $data -ItemType Directory -Force | Out-Null
 Set-Content "$data\isaret.txt" 'kalmali'
 
+if ($Between) {
+    Write-Host '== Aradaki sürüm'
+    Invoke-Setup $Between @('/S', '--force-run') 300
+    foreach ($i in 1..30) { if (Get-Handshake) { break }; Start-Sleep 1 }
+    $middle = (Get-Item "$dir\$name.exe").VersionInfo.ProductVersion
+    Test-That 'aradaki sürüm kuruldu ve çalışıyor' ($middle -like '2.*' -and (Get-Handshake) -eq 'deepnode') $middle
+}
+
 Write-Host '== Yeni sürüm'
 Invoke-Setup $New @('/S', '--force-run') 300
 $after = (Get-ChildItem $dir -Recurse -File).Count
@@ -52,7 +62,8 @@ $version = (Get-Item "$dir\$name.exe").VersionInfo.ProductVersion
 $key = Get-ItemProperty "$root\Software\Microsoft\Windows\CurrentVersion\Uninstall\$guid" -ErrorAction SilentlyContinue
 $other = $machine ? 'HKCU:' : 'HKLM:'
 Test-That 'aynı klasörde kaldı' ((Get-Installed) -eq $dir) (Get-Installed)
-Test-That 'program yeni sürüm' ($version -like '2.*' -or $version -like '3.*') $version
+$expected = (Get-Item $New).VersionInfo.ProductVersion.Trim()
+Test-That 'program yeni sürüm' ($version -eq $expected -and $version -ne $middle) $version
 Test-That 'Windows listesinde yeni sürüm' ($key.DisplayVersion -and $version.StartsWith($key.DisplayVersion)) $key.DisplayVersion
 Test-That 'öbür kapsamda ikinci bir kurulum yok' (-not (Test-Path "$other\Software\$guid"))
 Test-That 'eski dosyalar temizlendi' ($after -lt 80 -and -not (Test-Path "$dir\resources")) "$before -> $after dosya"
