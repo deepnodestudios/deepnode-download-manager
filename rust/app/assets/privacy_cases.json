@@ -1,0 +1,16 @@
+[
+  ["Verification failed for \"D:\\\\Gizli Klasör\\\\maaş 2026.xlsx\": hash mismatch", "Verification failed for \"<path>\": hash mismatch"],
+  ["Integrity verification failed for 'D:\\Ali'nin dosyası.txt': expected ab, actual cd", "Integrity verification failed for '<path>': expected ab, actual cd"],
+  ["C:\\Users\\Ayşe Yılmaz\\a b.txt: Access is denied. (os error 5)", "<path>: Access is denied. (os error 5)"],
+  ["cannot open C:\\Users\\Ayşe Yılmaz\\a b.txt (os error 32)", "cannot open <path> (os error 32)"],
+  ["I/O error: \\\\sunucu\\Muhasebe Payı\\bordro.pdf", "I/O error: <path>"],
+  ["lost \"\\\\\\\\sunucu\\\\pay\\\\x.txt\" and \"\\\\\\\\?\\\\E:\\\\y z.txt\"", "lost \"<path>\" and \"<path>\""],
+  ["[\"C:\\\\a.txt\", \"D:\\\\b c.txt\"]", "[\"<path>\", \"<path>\"]"],
+  ["file:///C:/Users/ayse/belge.txt", "file:///<path>"],
+  ["opened d:/veri/x.db\nsecond line stays", "opened <path>\nsecond line stays"],
+  ["https://tauri.localhost/assets/index-abc.js:12:5", "https://tauri.localhost/assets/index-abc.js:12:5"],
+  ["Win32 error (code 112): Diskte yeterli yer yok.", "Win32 error (code 112): Diskte yeterli yer yok."],
+  ["required 10, available 5; ratio 1:2", "required 10, available 5; ratio 1:2"],
+  ["panicked at src-tauri\\src\\main.rs:10:5", "panicked at src-tauri\\src\\main.rs:10:5"],
+  ["", ""]
+]

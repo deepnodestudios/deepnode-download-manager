@@ -1,0 +1,558 @@
+// Ana pencere: solda süzgeçler, üstte durum ve hız, ortada liste, istenirse sağda ayrıntılar.
+
+import { Button, Dir, Fonts, Icon, QuietButton, StartButton } from "common.slint";
+import { Detail, DetailPanel, Fact } from "details.slint";
+import { Dialog, Dialogs, Panel, Pickable, Shortcut } from "dialogs.slint";
+import { Icons } from "icons.slint";
+import { Column, DownloadList, Row, Tone } from "list.slint";
+import { Look } from "look.slint";
+import { MenuKind, MenuRow, MenuWindow } from "menu.slint";
+import { Login, Pages, SettingsPage } from "settings.slint";
+import { AddWindow, CompleteWindow, CountdownWindow, ProgressWindow } from "small.slint";
+import { Cfg, Field, Label, Line, ScrollArea, T } from "widgets.slint";
+
+export { AddWindow, Cfg, Column, CompleteWindow, CountdownWindow, Detail, Dialog, Dir, Fact, Login, Look, MenuKind, MenuRow, MenuWindow, Pages, Panel, Pickable, ProgressWindow, Row, Shortcut, T, Tone }
+
+export struct NavItem {
+    id: string,
+    label: string,
+    icon: string,
+    count: string,
+    heading: bool,
+    /// Sağ tık menüsü var (kuyruklar)
+    menu: bool,
+    /// Başlığın yanında "+" düğmesi
+    plus: bool,
+    warning: bool,
+}
+
+component NavLine inherits TouchArea {
+    in property <NavItem> item;
+    in property <bool> on;
+    callback chosen;
+    callback menu;
+    callback add;
+    height: 33px;
+    mouse-cursor: root.item.heading ? default : pointer;
+    accessible-role: tab;
+    accessible-label: root.item.label;
+    accessible-item-selectable: !root.item.heading;
+    accessible-item-selected: root.on;
+    accessible-action-default => { root.chosen(); }
+    clicked => { if (!root.item.heading) { root.chosen(); } }
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right && root.item.menu) {
+            root.menu();
+        }
+    }
+    if !root.item.heading: Rectangle {
+        border-radius: 10px;
+        background: root.on ? Look.start-fill : root.has-hover ? Look.raised.with-alpha(0.6) : transparent;
+        animate background { duration: Look.quick; }
+        Rectangle {
+            x: Dir.x(0px, 3px, root.width);
+            width: 3px;
+            height: root.on ? 16px : 0px;
+            border-radius: 2px;
+            background: Look.start;
+            animate height { duration: Look.quick; easing: ease-out; }
+        }
+    }
+    if !root.item.heading: Icon {
+        x: Dir.x(13px, self.width, root.width);
+        width: 17px;
+        height: 17px;
+        outline: Icons.by(root.item.icon);
+        stroke: root.item.warning ? Look.bad : root.on ? Look.start : Look.faint;
+    }
+    Label {
+        x: Dir.x(root.item.heading ? 13px : 41px, self.width, root.width);
+        y: root.item.heading ? 12px : (root.height - self.height) / 2;
+        width: root.width - (root.item.heading ? 46px : root.item.count != "" ? 84px : 43px);
+        text: root.item.label;
+        color: root.item.heading ? Look.faint : root.on ? Look.text : Look.soft;
+        font-size: root.item.heading ? 12px : 13px;
+        font-weight: root.on || root.item.heading ? 600 : 400;
+    }
+    if root.item.count != "": Text {
+        x: Dir.x(root.width - self.width - 13px, self.width, root.width);
+        text: root.item.count;
+        color: root.item.warning ? Look.bad : root.on ? Look.start : Look.faint;
+        font-size: 12px;
+        font-weight: root.item.warning ? 600 : 400;
+    }
+    if root.item.plus: QuietButton {
+        x: Dir.x(root.width - self.width - 5px, self.width, root.width);
+        y: 7px;
+        width: 26px;
+        height: 26px;
+        icon-size: 14px;
+        inset: 6px;
+        outline: Icons.plus;
+        tip: T.t("new_queue");
+        clicked => { root.add(); }
+    }
+}
+
+/// Sol üstteki logo ve ad: uygulamanın web sitesini açar. Logo sol kenara, iki satır yazı sağ kenara
+/// tam oturur; boyları ölçülerek bulunur, yazı tipi değişse de hizası bozulmaz.
+component Brand inherits TouchArea {
+    in property <string> font;
+    private property <length> text-x: 58px;
+    private property <length> text-width: root.width - root.text-x;
+    height: 58px;
+    mouse-cursor: pointer;
+    accessible-role: button;
+    accessible-label: "DeepNode Download Manager, " + T.t("open_website");
+    accessible-action-default => { root.clicked(); }
+    title-measure := Text { visible: false; text: title.text; font-size: 100px; font-weight: 700; font-family: root.font; }
+    note-measure := Text { visible: false; text: note.text; font-size: 100px; font-family: root.font; }
+    opacity: root.pressed ? 0.7 : root.has-hover ? 0.88 : 1;
+    animate opacity { duration: Look.quick; }
+    Image {
+        x: Dir.x(0px, self.width, root.width);
+        width: 48px;
+        height: 56px;
+        source: @image-url("../assets/icon.png");
+        // Simgenin çevresindeki boş kenarlar olmadan
+        source-clip-x: 139;
+        source-clip-y: 78;
+        source-clip-width: 745;
+        source-clip-height: 868;
+        image-fit: fill;
+    }
+    title := Text {
+        x: Dir.x(root.text-x, self.width, root.width);
+        y: (root.height - self.height - note.height + 7px) / 2 - 1px;
+        width: root.text-width;
+        text: "DeepNode";
+        color: Look.text;
+        font-family: root.font;
+        font-size: 100px * (root.text-width / title-measure.preferred-width);
+        font-weight: 700;
+        wrap: no-wrap;
+    }
+    note := Text {
+        x: title.x;
+        y: title.y + title.height - 7px;
+        width: root.text-width;
+        text: "Download Manager";
+        color: root.has-hover ? Look.start : Look.soft;
+        font-family: root.font;
+        font-size: 100px * (root.text-width / note-measure.preferred-width);
+        wrap: no-wrap;
+    }
+}
+
+component Banner inherits Rectangle {
+    in property <string> text;
+    in property <string> button;
+    in property <string> outline;
+    in property <bool> warning;
+    callback confirmed;
+    callback dismissed;
+    height: 46px;
+    border-radius: 12px;
+    background: root.warning ? Look.hold-fill : Look.start-fill;
+    Line {
+        padding-left: 16px;
+        padding-right: 9px;
+        spacing: 11px;
+        Rectangle { width: 17px; height: 17px; Icon { width: 17px; height: 17px; outline: root.outline; stroke: root.warning ? Look.hold : Look.start; } }
+        Label { horizontal-stretch: 1; text: root.text; tip: root.text; color: Look.text; font-size: 13px; }
+        if root.button != "": StartButton { height: 30px; inset: 14px; text: root.button; clicked => { root.confirmed(); } }
+        QuietButton { width: 28px; height: 28px; icon-size: 14px; inset: 7px; outline: Icons.x; tip: T.t("dismiss"); clicked => { root.dismissed(); } }
+    }
+}
+
+/// Üst paneldeki durum düğmeleri
+component HeroButton inherits Button {
+    height: 36px;
+    radius: 10px;
+    icon-size: 15px;
+    color: Look.raised.with-alpha(0.8);
+}
+
+export component MainWindow inherits Window {
+    in property <bool> dark <=> Look.dark;
+    in property <bool> rtl <=> Dir.rtl;
+    in property <string> text-font <=> root.default-font-family;
+    in property <string> display-font;
+    in-out property <bool> settings-open;
+    in-out property <int> settings-tab;
+
+    in property <[NavItem]> nav;
+    in property <string> filter: "all";
+    in-out property <string> search;
+
+    // Üst panel
+    in property <string> headline;
+    in property <string> summary;
+    in property <string> curve;
+    in property <string> limit;
+    in property <bool> limited;
+    in property <string> when-done;
+    in property <bool> when-done-set;
+    /// "pause" | "resume" | "": toplu düğme ne yapar
+    in property <string> bulk;
+
+    in property <[Row]> rows;
+    in property <length> rows-height;
+    in property <bool> compact;
+    in property <[Column]> columns;
+    in property <length> columns-width;
+    in property <string> sorted-by;
+    in property <bool> ascending;
+    in property <string> all-selected;
+    in property <int> selected-count;
+    in property <bool> selected-can-start;
+    in property <bool> selected-can-pause;
+    in property <string> empty;
+    in property <string> empty-title;
+    in property <string> empty-text;
+    in property <bool> suggest-extension;
+
+    in-out property <bool> details-open;
+    in property <Detail> detail;
+    in property <[Fact]> facts;
+    in property <[float]> parts;
+
+    in property <string> extension-warning;
+    in property <string> update-notice;
+    in property <bool> scheduler-on;
+    in property <bool> dropping;
+    in property <string> toast;
+    in property <string> toast-button;
+
+    in-out property <length> scroll <=> list.scroll;
+    out property <length> page <=> list.page;
+    out property <length> panel-width: hero.width;
+    out property <length> list-width: list.width;
+
+    private property <length> side: 220px;
+    private property <length> drawer: 336px;
+    /// Geniş pencerede liste daralır, darda panel listenin üstüne açılır
+    private property <bool> beside: root.details-open && root.width >= 1120px;
+
+    /// Araç çubuğu, menü ve kısayolların eylemleri
+    callback act(string);
+    callback filter-chosen(string);
+    callback queue-menu(string);
+    callback search-edited(string);
+    callback scrolled <=> list.scrolled;
+    callback row-clicked <=> list.clicked;
+    callback row-toggled <=> list.toggle;
+    callback row-opened <=> list.opened;
+    callback row-menu <=> list.menu;
+    callback row-act <=> list.act;
+    callback row-drag <=> list.drag-out;
+    callback span-selected <=> list.select-span;
+    callback toggle-all <=> list.toggle-all;
+    callback clear-selection <=> list.clear-selection;
+    callback sort <=> list.sort;
+    callback column-resized <=> list.resize;
+    callback column-fit <=> list.fit;
+    callback column-moved <=> list.move;
+    callback header-menu <=> list.header-menu;
+    callback list-key <=> list.key;
+    callback detail-act(string);
+    callback toast-clicked;
+
+    public function focus-list() { list.focus(); }
+    // Kutu ya da ayarlar kapanınca klavye yeniden listede
+    private property <Dialog> dialog: Panel.open;
+    changed dialog => { if (root.dialog == Dialog.none && !root.settings-open) { list.focus(); } }
+    changed settings-open => { if (!root.settings-open) { list.focus(); } }
+
+    title: "DeepNode Download Manager";
+    icon: @image-url("../assets/icon.png");
+    background: Look.ground;
+    default-font-size: 13px;
+    preferred-width: 1240px;
+    preferred-height: 760px;
+    min-width: 880px;
+    min-height: 540px;
+    forward-focus: list;
+
+    FocusScope {
+        key-pressed(event) => {
+            if (Panel.open != Dialog.none) { return reject; }
+            if (event.text == Key.Insert || (event.modifiers.control && (event.text == "n" || event.text == "N"))) { root.act("add"); return accept; }
+            if (event.modifiers.control && (event.text == "v" || event.text == "V")) { root.act("paste"); return accept; }
+            if (event.modifiers.control && (event.text == "f" || event.text == "F")) { root.settings-open = false; search-field.focus(); return accept; }
+            if (event.modifiers.control && (event.text == "l" || event.text == "L")) { root.act("sniffer"); return accept; }
+            if (event.modifiers.control && (event.text == "i" || event.text == "I")) { root.act("details"); return accept; }
+            if (event.modifiers.control && event.text == ",") { root.settings-open = true; return accept; }
+            if (event.text == Key.F1) { root.act("shortcuts"); return accept; }
+            if (event.text == Key.Escape && root.settings-open) { root.settings-open = false; return accept; }
+            reject
+        }
+
+        // ---- Kenar çubuğu ----
+        Rectangle {
+            x: Dir.x(0px, root.side, root.width);
+            width: root.side;
+            background: Look.panel;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 12px;
+                // Listeyle aynı genişlikte ve hizada
+                Brand { width: root.side - 24px; font: root.display-font; clicked => { root.act("website"); } }
+                StartButton {
+                    width: root.side - 24px;
+                    height: 42px;
+                    icon-size: 17px;
+                    radius: 12px;
+                    outline: Icons.plus;
+                    text: T.t("new_download");
+                    tip: "Ctrl+N";
+                    clicked => { root.act("add"); }
+                }
+                nav-area := ScrollArea {
+                    vertical-stretch: 1;
+                    content-height: root.nav.length * 34px;
+                    for item[index] in root.nav: NavLine {
+                        y: index * 34px;
+                        width: nav-area.visible-width;
+                        item: item;
+                        on: item.id == root.filter && !root.settings-open;
+                        chosen => { root.settings-open = false; root.filter-chosen(item.id); }
+                        menu => { root.queue-menu(item.id); }
+                        add => { root.act("new-queue"); }
+                    }
+                }
+                Line {
+                    height: 36px;
+                    spacing: 2px;
+                    settings-line := NavLine {
+                        horizontal-stretch: 1;
+                        item: { id: "settings", label: T.t("settings"), icon: "settings" };
+                        on: root.settings-open;
+                        chosen => { root.settings-open = !root.settings-open; }
+                    }
+                    QuietButton { icon-size: 17px; inset: 6px; height: 33px; outline: Icons.folder-open; tip: T.t("open_downloads_folder"); clicked => { root.act("open-root"); } }
+                    QuietButton { icon-size: 17px; inset: 6px; height: 33px; outline: Icons.info; tip: T.t("about"); clicked => { root.act("about"); } }
+                }
+            }
+        }
+
+        // ---- İçerik ----
+        Rectangle {
+            x: Dir.x(root.side, self.width, root.width);
+            width: root.width - root.side - (root.beside ? root.drawer + 14px : 0px);
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                if root.update-notice != "": Banner { outline: Icons.sparkles; text: root.update-notice; button: T.t("update_now"); confirmed => { root.act("update"); } dismissed => { root.act("dismiss-update"); } }
+                if root.extension-warning != "": Banner { warning: true; outline: Icons.puzzle; text: root.extension-warning; button: T.t("show_how"); confirmed => { root.act("extension-help"); } dismissed => { root.act("dismiss-extension"); } }
+                hero := Rectangle {
+                    /// Dar panelde düğmelerin yazısı gizlenir, durum satırına yer kalır
+                    property <bool> tight: self.width < 700px;
+                    height: 88px;
+                    border-radius: 14px;
+                    background: Look.panel;
+                    border-width: 1px;
+                    border-color: Look.line;
+                    clip: true;
+                    // Son bir dakikanın hızı
+                    Path {
+                        width: parent.width;
+                        height: parent.height;
+                        commands: root.curve;
+                        fill: Look.start-fill;
+                    }
+                    Line {
+                        padding-left: 20px;
+                        padding-right: 16px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Label { text: root.headline; color: Look.text; font-size: root.curve == "" ? 18px : 27px; font-weight: 600; font-family: root.display-font; }
+                            Label { text: root.summary; color: Look.soft; font-size: 13px; }
+                        }
+                        HeroButton { outline: Icons.gauge; text: root.limit; tip: T.t("speed_limit"); drops: true; text-color: root.limited ? Look.hold : Look.soft; clicked => { root.act("limit-menu"); } }
+                        HeroButton { outline: Icons.power; text: hero.tight && !root.when-done-set ? "" : root.when-done; tip: T.t("when_done"); drops: true; text-color: root.when-done-set ? Look.hold : Look.soft; clicked => { root.act("done-menu"); } }
+                        if root.bulk != "": HeroButton { outline: root.bulk == "pause" ? Icons.pause : Icons.play; text: hero.tight ? "" : T.t(root.bulk == "pause" ? "pause_all" : "resume_all"); tip: T.t(root.bulk == "pause" ? "pause_all" : "resume_all"); clicked => { root.act(root.bulk == "pause" ? "pause-all" : "start-all"); } }
+                    }
+                }
+                Line {
+                    height: 36px;
+                    spacing: 3px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 90px;
+                        height: 36px;
+                        search-field := Field {
+                            x: Dir.x(0px, self.width, parent.width);
+                            width: min(340px, parent.width - 10px);
+                            height: 36px;
+                            outline: Icons.search;
+                            label: T.t("search");
+                            placeholder: T.t("search_hint");
+                            text <=> root.search;
+                            clearable: true;
+                            edited(text) => { root.search-edited(text); }
+                        }
+                    }
+                    QuietButton { height: 36px; icon-size: 16px; outline: Icons.list; text: T.t("batch"); tip: T.t("batch_tip"); clicked => { root.act("batch"); } }
+                    QuietButton { height: 36px; icon-size: 16px; outline: Icons.globe; text: T.t("grabber"); tip: T.t("grabber_tip"); clicked => { root.act("sniffer"); } }
+                    QuietButton { height: 36px; icon-size: 16px; outline: Icons.clock; text: T.t("schedule"); tip: T.t("schedule_tip"); text-color: root.scheduler-on ? Look.start : Look.soft; clicked => { root.act("scheduler"); } }
+                    QuietButton { height: 36px; icon-size: 16px; outline: root.compact ? Icons.rows-4 : Icons.rows-2; tip: T.t("list_view") + ": " + T.t(root.compact ? "view_compact" : "view_wide"); text-color: root.compact ? Look.start : Look.soft; clicked => { root.act("list-view"); } }
+                    QuietButton { height: 36px; icon-size: 16px; outline: Icons.panel-right; tip: T.t("details"); text-color: root.details-open ? Look.start : Look.soft; clicked => { root.act("details"); } }
+                    QuietButton { height: 36px; icon-size: 16px; outline: Icons.more; tip: T.t("more"); clicked => { root.act("more"); } }
+                }
+                list := DownloadList {
+                    vertical-stretch: 1;
+                    rows: root.rows;
+                    compact: root.compact;
+                    content: root.rows-height + (root.selected-count > 1 ? 64px : 0px);
+                    columns: root.columns;
+                    fixed: root.columns-width;
+                    sorted-by: root.sorted-by;
+                    ascending: root.ascending;
+                    all-selected: root.all-selected;
+                    empty: root.empty;
+                    empty-title: root.empty-title;
+                    empty-text: root.empty-text;
+                    suggest-extension: root.suggest-extension;
+                    add => { root.act("add"); }
+                    get-extension => { root.act("extension-help"); }
+                    clear-search => { root.search = ""; root.search-edited(""); }
+                }
+            }
+
+            // Çoklu seçim: listenin altında yüzen çubuk
+            Rectangle {
+                private property <bool> on: root.selected-count > 1;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - (self.on ? self.height + 22px : 0px);
+                width: bulk-line.preferred-width;
+                height: 52px;
+                visible: self.on;
+                opacity: self.on ? 1 : 0;
+                animate y, opacity { duration: 180ms; easing: ease-out; }
+                border-radius: 14px;
+                background: Look.raised;
+                border-width: 1px;
+                border-color: Look.edge;
+                drop-shadow-blur: 24px;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-color: Look.shadow;
+                bulk-line := HorizontalLayout {
+                    padding: 9px;
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 6px;
+                    Text { text: T.n("selected_count", root.selected-count); color: Look.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                    Rectangle { width: 8px; }
+                    Button { height: 34px; color: transparent; outline: Icons.play; text: T.t("resume"); enabled: root.selected-can-start; clicked => { root.act("bulk-start"); } }
+                    Button { height: 34px; color: transparent; outline: Icons.pause; text: T.t("pause"); enabled: root.selected-can-pause; clicked => { root.act("bulk-pause"); } }
+                    Button { height: 34px; color: transparent; outline: Icons.trash; text: T.t("remove"); text-color: Look.bad; clicked => { root.act("bulk-remove"); } }
+                    Button { height: 34px; color: transparent; outline: Icons.x; tip: T.t("clear_selection"); inset: 10px; clicked => { root.clear-selection(); } }
+                }
+            }
+        }
+
+        // ---- Ayrıntılar ----
+        if root.details-open && !root.settings-open: DetailPanel {
+            x: Dir.x(root.width - self.width - 14px, self.width, root.width);
+            y: 14px;
+            width: root.drawer;
+            height: root.height - 28px;
+            item: root.detail;
+            facts: root.facts;
+            parts: root.parts;
+            selected-count: root.selected-count;
+            drop-shadow-blur: root.beside ? 0px : 30px;
+            drop-shadow-color: root.beside ? transparent : Look.shadow;
+            act(action) => { root.detail-act(action); }
+            closed => { root.act("details"); }
+        }
+
+        if root.settings-open: SettingsPage {
+            x: Dir.x(root.side, self.width, root.width);
+            width: root.width - root.side;
+            tab <=> root.settings-tab;
+        }
+        Dialogs { }
+
+        // ---- Kısa bildirim ----
+        Rectangle {
+            private property <bool> on: root.toast != "";
+            x: (parent.width - self.width) / 2;
+            y: parent.height - (self.on ? self.height + (root.selected-count > 1 ? 86px : 24px) : 0px);
+            width: min(root.width - 60px, toast-line.preferred-width);
+            height: 46px;
+            visible: self.on;
+            opacity: self.on ? 1 : 0;
+            animate y, opacity { duration: 180ms; easing: ease-out; }
+            border-radius: 12px;
+            background: Look.text;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Look.shadow;
+            accessible-role: text;
+            accessible-label: root.toast;
+            toast-line := HorizontalLayout {
+                padding-left: 18px;
+                padding-right: root.toast-button == "" ? 18px : 8px;
+                spacing: 14px;
+                Text { text: root.toast; color: Look.ground; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                if root.toast-button != "": VerticalLayout {
+                    alignment: center;
+                    Button {
+                        height: 32px;
+                        icon-size: 14px;
+                        outline: Icons.undo;
+                        text: root.toast-button;
+                        weight: 600;
+                        color: Look.ground.with-alpha(0.12);
+                        hover-color: Look.ground.with-alpha(0.22);
+                        text-color: Look.ground;
+                        clicked => { root.toast-clicked(); }
+                    }
+                }
+            }
+        }
+
+        // ---- Bağlantı ya da dosya sürüklenirken ----
+        if root.dropping: Rectangle {
+            background: Look.shade;
+            Rectangle {
+                x: 24px;
+                y: 24px;
+                width: parent.width - 48px;
+                height: parent.height - 48px;
+                border-radius: 22px;
+                border-width: 2px;
+                border-color: Look.start;
+                background: Look.start-fill;
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                Rectangle { height: 56px; Icon { width: 52px; height: 52px; outline: Icons.drop; stroke: Look.start; } }
+                Text { text: T.t("drop_here"); color: #ffffff; font-size: 21px; font-weight: 600; horizontal-alignment: center; }
+            }
+        }
+    }
+}
+
+export component Tray inherits SystemTrayIcon {
+    in property <string> status: "DeepNode Download Manager";
+    icon: @image-url("../assets/icon.png");
+    tooltip: root.status;
+    callback act(string);
+    clicked => { root.act("open"); }
+    Menu {
+        MenuItem { title: T.t("tray_open"); activated => { root.act("open"); } }
+        MenuSeparator { }
+        MenuItem { title: T.t("tray_paste"); activated => { root.act("paste"); } }
+        MenuItem { title: T.t("resume_all"); activated => { root.act("start-all"); } }
+        MenuItem { title: T.t("pause_all"); activated => { root.act("pause-all"); } }
+        MenuSeparator { }
+        MenuItem { title: T.t("quit"); activated => { root.act("quit"); } }
+    }
+}

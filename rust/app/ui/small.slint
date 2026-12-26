@@ -1,0 +1,405 @@
+// Ana pencereden bağımsız küçük pencereler: yeni indirme, ilerleme, tamamlandı, geri sayım.
+
+import { Button, CheckBox, Dir, Icon, QuietButton, StartButton } from "common.slint";
+import { Icons } from "icons.slint";
+import { CategoryIcon } from "list.slint";
+import { Look } from "look.slint";
+import { Bar, Field, Fill, Label, Line, Note, Select, Setting, T } from "widgets.slint";
+
+export component AddWindow inherits Window {
+    in property <bool> dark <=> Look.dark;
+    in property <bool> rtl <=> Dir.rtl;
+    in property <string> text-font <=> root.default-font-family;
+    in property <bool> pinned <=> root.always-on-top;
+
+    in-out property <string> url;
+    in-out property <string> filename;
+    in-out property <string> folder;
+    in-out property <int> category;
+    in-out property <int> quality;
+    in-out property <int> queue;
+    in-out property <int> parts;
+    in-out property <string> speed;
+    in-out property <bool> more;
+    in property <[string]> qualities;
+    in property <[string]> queues;
+    in property <[string]> categories;
+    in property <[string]> part-choices;
+    in property <string> category-id: "General";
+    in property <bool> video;
+    in property <bool> loading;
+    /// Karttaki iki satır: boyut ya da başlık, altında kaynağı
+    in property <string> headline;
+    in property <string> note;
+    in property <bool> note-bad;
+    in property <image> picture;
+    in property <bool> has-picture;
+    /// Bu bağlantı daha önce indirilmiş
+    in property <string> known;
+    in property <string> folder-note;
+    in property <bool> folder-bad;
+    in property <bool> from-browser;
+    in property <bool> busy;
+    out property <length> wanted-height: page.preferred-height;
+    changed wanted-height => { root.resized(); }
+    callback resized;
+    callback url-edited(string);
+    callback name-edited;
+    callback folder-edited;
+    callback category-chosen(int);
+    callback quality-chosen(int);
+    callback folder-menu;
+    callback show-known;
+    callback confirm(bool);
+    callback to-browser;
+    callback batch;
+    callback cancel;
+
+    title: T.t("new_download") + " · DeepNode";
+    icon: @image-url("../assets/icon.png");
+    background: Look.ground;
+    default-font-size: 13px;
+    preferred-width: 600px;
+    preferred-height: page.preferred-height;
+    min-width: 540px;
+    forward-focus: address;
+    function submit() { if (root.url != "" && !root.busy) { root.confirm(true); } }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) { root.cancel(); return accept; }
+            if (event.text == Key.Return && root.url != "" && !root.busy) { root.confirm(!event.modifiers.control); return accept; }
+            reject
+        }
+        page := VerticalLayout {
+            padding: 20px;
+            spacing: 16px;
+            address := Field {
+                height: 40px;
+                submitted => { root.submit(); }
+                outline: Icons.link;
+                label: T.t("link");
+                text <=> root.url;
+                placeholder: T.t("link_hint");
+                edited(text) => { root.url-edited(text); }
+            }
+
+            // Dosya ya da video kartı: içerik gelirken yer değiştirmez
+            Rectangle {
+                height: 82px;
+                border-radius: 14px;
+                background: Look.panel;
+                border-width: 1px;
+                border-color: Look.line;
+                clip: true;
+                Line {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 14px;
+                    if !root.has-picture: CategoryIcon { width: 48px; height: 48px; border-radius: 13px; category: root.category-id; }
+                    if root.has-picture: Rectangle {
+                        width: 98px;
+                        height: 56px;
+                        border-radius: 8px;
+                        clip: true;
+                        background: Look.raised;
+                        Image { width: 98px; height: 56px; source: root.picture; image-fit: cover; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 3px;
+                        Label { text: root.loading ? T.t("looking") : root.headline; tip: root.video ? root.headline : ""; color: Look.text; font-size: root.video ? 14px : 18px; font-weight: 600; }
+                        if root.note != "": Label { text: root.note; tip: root.note; color: root.note-bad ? Look.hold : Look.faint; font-size: 12px; }
+                    }
+                    if root.video: Select {
+                        width: 218px;
+                        list-width: 290px;
+                        label: T.t("quality");
+                        choices: root.qualities;
+                        current: root.quality;
+                        chosen(i) => { root.quality = i; root.quality-chosen(i); }
+                    }
+                }
+            }
+
+            if root.known != "": Rectangle {
+                height: 42px;
+                border-radius: 10px;
+                background: Look.hold-fill;
+                Line {
+                    padding-left: 14px;
+                    padding-right: 7px;
+                    spacing: 10px;
+                    Rectangle { width: 16px; height: 16px; Icon { width: 16px; height: 16px; outline: Icons.info; stroke: Look.hold; } }
+                    Label { horizontal-stretch: 1; text: root.known; color: Look.text; font-size: 13px; }
+                    Button { height: 28px; inset: 12px; icon-size: 0px; text: T.t("show"); clicked => { root.show-known(); } }
+                }
+            }
+
+            Setting {
+                title: T.t("file_name");
+                Field { label: T.t("file_name"); text <=> root.filename; placeholder: T.t("name_auto"); edited => { root.name-edited(); } submitted => { root.submit(); } }
+            }
+            Setting {
+                title: T.t("save_to");
+                HorizontalLayout {
+                    spacing: 8px;
+                    Field { label: T.t("save_to"); text <=> root.folder; edited => { root.folder-edited(); } submitted => { root.submit(); } }
+                    Button { height: 36px; outline: Icons.folder-open; text: T.t("choose"); drops: true; clicked => { root.folder-menu(); } }
+                }
+                Label { text: root.folder-note; color: root.folder-bad ? Look.bad : Look.faint; font-size: 12px; }
+            }
+
+            Line {
+                height: 30px;
+                QuietButton { height: 30px; text: T.t(root.more ? "less_options" : "more_options"); drops: true; clicked => { root.more = !root.more; } }
+                Rectangle { horizontal-stretch: 1; }
+                if !root.from-browser: QuietButton { height: 30px; text: T.t("batch_link"); clicked => { root.batch(); } }
+            }
+            if root.more: HorizontalLayout {
+                spacing: 12px;
+                Setting {
+                    horizontal-stretch: 1;
+                    title: T.t("category");
+                    Select { label: T.t("category"); choices: root.categories; current: root.category; chosen(i) => { root.category = i; root.category-chosen(i); } }
+                }
+                Setting {
+                    horizontal-stretch: 1;
+                    title: T.t("queue");
+                    Select { label: T.t("queue"); choices: root.queues; current: root.queue; chosen(i) => { root.queue = i; } }
+                }
+            }
+            if root.more: HorizontalLayout {
+                spacing: 12px;
+                Setting {
+                    horizontal-stretch: 1;
+                    title: T.t("parts");
+                    Select { label: T.t("parts"); opacity: root.video ? 0.45 : 1; enabled: !root.video; choices: root.part-choices; current: root.parts; chosen(i) => { root.parts = i; } }
+                }
+                Setting {
+                    horizontal-stretch: 1;
+                    title: T.t("speed_limit");
+                    Field { label: T.t("speed_limit"); text <=> root.speed; placeholder: T.t("unlimited"); unit: T.t("unit_mbs"); submitted => { root.submit(); } }
+                }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+            Line {
+                spacing: 8px;
+                Button { height: 38px; inset: 18px; icon-size: 0px; text: T.t("cancel"); clicked => { root.cancel(); } }
+                if root.from-browser: Button { height: 38px; outline: Icons.globe; text: T.t("use_browser"); tip: T.t("use_browser_tip"); enabled: !root.busy; clicked => { root.to-browser(); } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { height: 38px; outline: Icons.clock; text: T.t("later"); tip: T.t("later_tip"); enabled: root.url != "" && !root.busy; clicked => { root.confirm(false); } }
+                StartButton { height: 38px; inset: 26px; icon-size: 15px; outline: Icons.download; text: T.t("download"); enabled: root.url != "" && !root.busy; clicked => { root.confirm(true); } }
+            }
+        }
+    }
+}
+
+export component ProgressWindow inherits Window {
+    in property <bool> dark <=> Look.dark;
+    in property <bool> rtl <=> Dir.rtl;
+    in property <string> text-font <=> root.default-font-family;
+
+    in property <string> caption;
+    in property <string> filename;
+    in property <string> category: "General";
+    in property <string> source;
+    in property <string> percent;
+    in property <float> fraction;
+    in property <string> amount;
+    in property <string> speed;
+    in property <string> remaining;
+    in property <string> status;
+    in property <bool> status-bad;
+    in property <bool> running;
+    in property <bool> finished;
+    in property <bool> can-start;
+    in property <[float]> parts;
+    callback act(string);
+
+    title: root.caption;
+    icon: @image-url("../assets/icon.png");
+    background: Look.ground;
+    default-font-size: 13px;
+    preferred-width: 520px;
+    preferred-height: 268px;
+    min-width: 460px;
+    min-height: 268px;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 14px;
+        Line {
+            spacing: 13px;
+            CategoryIcon { width: 42px; height: 42px; category: root.category; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Label { text: root.filename; tip: root.filename; color: Look.text; font-size: 15px; font-weight: 600; }
+                Label { text: root.source; color: Look.faint; font-size: 12px; }
+            }
+        }
+        // Kutu, inen kısım kadar dolar
+        Rectangle {
+            height: 92px;
+            border-radius: 14px;
+            background: Look.panel;
+            clip: true;
+            Fill { fraction: root.fraction; radius: 14px; tint: root.finished ? Look.good-fill : root.status-bad ? Look.bad-fill : root.running ? Look.start-fill : Look.hold-fill; }
+            Line {
+                padding: 18px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Label { text: root.percent; color: root.finished ? Look.good : Look.text; font-size: 31px; font-weight: 600; }
+                    Label { text: root.amount; color: Look.soft; font-size: 12px; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: root.running ? root.speed : root.status; color: root.status-bad ? Look.bad : root.finished ? Look.good : root.running ? Look.start : Look.hold; font-size: 17px; font-weight: 600; horizontal-alignment: Dir.rtl ? left : right; }
+                    Text { text: root.running ? root.remaining : ""; color: Look.soft; font-size: 12px; horizontal-alignment: Dir.rtl ? left : right; }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 5px;
+            spacing: 3px;
+            for part in root.parts: Bar { height: 5px; horizontal-stretch: 1; fraction: part; tint: part >= 1 ? Look.good : Look.start; }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Line {
+            spacing: 8px;
+            if !root.finished: QuietButton { height: 36px; text: T.t("cancel_download"); hover-text-color: Look.bad; clicked => { root.act("cancel"); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { height: 36px; icon-size: 0px; inset: 18px; text: T.t(root.finished ? "close" : "hide"); tip: root.finished ? "" : T.t("hide_tip"); clicked => { root.act("close"); } }
+            if root.finished: Button { height: 36px; outline: Icons.folder-open; text: T.t("show_in_folder"); clicked => { root.act("reveal"); } }
+            if root.finished: StartButton { height: 36px; text: T.t("open"); clicked => { root.act("open"); } }
+            if root.running: Button { height: 36px; outline: Icons.pause; text: T.t("pause"); clicked => { root.act("pause"); } }
+            if root.can-start: StartButton { height: 36px; text: T.t("resume"); clicked => { root.act("start"); } }
+        }
+    }
+}
+
+export component CompleteWindow inherits Window {
+    in property <bool> dark <=> Look.dark;
+    in property <bool> rtl <=> Dir.rtl;
+    in property <string> text-font <=> root.default-font-family;
+    in property <bool> pinned <=> root.always-on-top;
+
+    in property <string> filename;
+    in property <string> size;
+    in property <string> path;
+    in-out property <bool> hide-next;
+    callback act(string);
+    callback hide-toggled(bool);
+    private property <bool> shown;
+    init => { root.shown = true; }
+
+    title: T.t("done_title");
+    icon: @image-url("../assets/icon.png");
+    background: Look.ground;
+    default-font-size: 13px;
+    preferred-width: 520px;
+    preferred-height: 214px;
+    min-width: 460px;
+    min-height: 214px;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 16px;
+        Line {
+            spacing: 15px;
+            Rectangle {
+                width: 52px;
+                height: 52px;
+                Rectangle {
+                    width: root.shown ? 52px : 20px;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: Look.good-fill;
+                    animate width { duration: 260ms; easing: ease-out-back; }
+                }
+                Icon { width: 26px; height: 26px; outline: Icons.check; stroke: Look.good; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 4px;
+                Label { text: root.filename; tip: root.filename; color: Look.text; font-size: 16px; font-weight: 600; }
+                Label { text: root.size; color: Look.good; font-size: 13px; }
+                Label { text: root.path; tip: root.path; color: Look.faint; font-size: 12px; }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        CheckBox { label: T.t("dont_show_again"); checked: root.hide-next; toggled => { root.hide-next = !root.hide-next; root.hide-toggled(root.hide-next); } }
+        Line {
+            spacing: 8px;
+            Button { height: 36px; icon-size: 0px; inset: 18px; text: T.t("close"); clicked => { root.act("close"); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { height: 36px; outline: Icons.folder-open; text: T.t("show_in_folder"); clicked => { root.act("reveal"); } }
+            StartButton { height: 36px; inset: 26px; text: T.t("open"); clicked => { root.act("open"); } }
+        }
+    }
+}
+
+/// Bilgisayar kapanmadan ya da uyumadan önce vazgeçme fırsatı.
+export component CountdownWindow inherits Window {
+    in property <bool> dark <=> Look.dark;
+    in property <bool> rtl <=> Dir.rtl;
+    in property <string> text-font <=> root.default-font-family;
+    in property <string> headline;
+    in property <string> text;
+    in property <int> seconds;
+    in property <int> total: 60;
+    in property <string> now-text;
+    callback now;
+    callback cancel;
+
+    title: "DeepNode Download Manager";
+    icon: @image-url("../assets/icon.png");
+    background: Look.ground;
+    default-font-size: 13px;
+    always-on-top: true;
+    preferred-width: 460px;
+    preferred-height: 206px;
+    min-width: 420px;
+    min-height: 206px;
+    forward-focus: keys;
+
+    keys := FocusScope {
+        key-pressed(event) => { if (event.text == Key.Escape) { root.cancel(); return accept; } reject }
+        VerticalLayout {
+            padding: 22px;
+            spacing: 16px;
+            Line {
+                spacing: 18px;
+                Rectangle {
+                    width: 62px;
+                    height: 62px;
+                    border-radius: 18px;
+                    background: Look.hold-fill;
+                    Text { text: root.seconds; color: Look.hold; font-size: 27px; font-weight: 600; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 4px;
+                    Text { text: root.headline; color: Look.text; font-size: 16px; font-weight: 600; wrap: word-wrap; horizontal-alignment: Dir.rtl ? right : left; }
+                    Text { text: root.text; color: Look.soft; font-size: 13px; wrap: word-wrap; horizontal-alignment: Dir.rtl ? right : left; }
+                }
+            }
+            Bar { fraction: root.seconds / root.total; tint: Look.hold; height: 5px; }
+            Rectangle { vertical-stretch: 1; }
+            Line {
+                spacing: 8px;
+                alignment: end;
+                Button { height: 36px; icon-size: 0px; text: root.now-text; clicked => { root.now(); } }
+                StartButton { height: 36px; inset: 28px; text: T.t("cancel"); clicked => { root.cancel(); } }
+            }
+        }
+    }
+}

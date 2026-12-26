@@ -1,0 +1,498 @@
+// İndirme listesi. Bölümlere ayrılır (Sürenler, Bugün, Dün…); sütunlar sıralanabilir, genişletilebilir,
+// taşınabilir. Yalnız ekrandaki satırlar kurulur: hangilerinin göründüğünü uygulama hesaplar.
+
+import { Button, Dir, Icon, QuietButton, StartButton } from "common.slint";
+import { Icons } from "icons.slint";
+import { Look } from "look.slint";
+import { Fill, Label, Line, ScrollArea, T, Tick } from "widgets.slint";
+
+export enum Tone { idle, active, good, hold, bad }
+
+export struct Row {
+    id: string,
+    /// Listenin başından uzaklığı
+    y: length,
+    /// Bölüm başlığı: `name` ve `count` dışındakiler boş
+    heading: bool,
+    count: string,
+    name: string,
+    detail: string,
+    detail-bad: bool,
+    category: string,
+    fraction: float,
+    size: string,
+    speed: string,
+    eta: string,
+    status: string,
+    note: string,
+    tone: Tone,
+    date: string,
+    time: string,
+    selected: bool,
+    focused: bool,
+    completed: bool,
+    can-pause: bool,
+    can-start: bool,
+}
+
+export struct Column { id: string, title: string, width: length }
+
+export component CategoryIcon inherits Rectangle {
+    in property <string> category;
+    private property <color> tint:
+        root.category == "Video" ? (Look.dark ? #ff9d8f : #b23a2a)
+        : root.category == "Music" ? (Look.dark ? #f5c25b : #8a5a00)
+        : root.category == "Compressed" ? (Look.dark ? #c3a6ff : #6a3fb0)
+        : root.category == "Documents" ? (Look.dark ? #7fb8ff : #1560ad)
+        : root.category == "Programs" ? (Look.dark ? #7fdba0 : #1e7a2e)
+        : root.category == "Images" ? (Look.dark ? #6fdcd0 : #0b7c6d)
+        : Look.faint;
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    background: root.tint.with-alpha(0.13);
+    Icon {
+        width: root.width / 2;
+        height: self.width;
+        stroke: root.tint;
+        outline: root.category == "Video" ? Icons.video
+            : root.category == "Music" ? Icons.music
+            : root.category == "Compressed" ? Icons.archive
+            : root.category == "Documents" ? Icons.file-text
+            : root.category == "Programs" ? Icons.cpu
+            : root.category == "Images" ? Icons.image
+            : Icons.folder;
+    }
+}
+
+component Two inherits VerticalLayout {
+    in property <string> top;
+    in property <string> bottom;
+    in property <color> tint: Look.text;
+    in property <int> weight: 400;
+    alignment: center;
+    spacing: 2px;
+    Label { text: root.top; color: root.tint; font-size: 13px; font-weight: root.weight; }
+    if root.bottom != "": Label { text: root.bottom; color: Look.faint; font-size: 11px; }
+}
+
+component RowButton inherits QuietButton {
+    in property <bool> shown;
+    width: 32px;
+    height: 32px;
+    icon-size: 16px;
+    inset: 8px;
+    hover-color: Look.hover;
+    opacity: root.shown || root.has-focus ? 1 : 0;
+    animate opacity { duration: Look.quick; }
+}
+
+component RowView inherits TouchArea {
+    in property <Row> entry;
+    in property <[Column]> columns;
+    in property <length> name-width;
+    /// Listede seçili bir şey var: bütün kutucuklar görünür
+    in property <bool> choosing;
+    /// Tek satırlık dar görünüm
+    in property <bool> compact;
+    callback picked(bool, bool);
+    callback menu;
+    callback opened;
+    callback toggled;
+    callback act(string);
+    callback drag-out;
+
+    private property <bool> dragging;
+    private property <bool> lively: root.has-hover || root.entry.selected;
+    private property <color> tint: root.entry.tone == Tone.good ? Look.good : root.entry.tone == Tone.hold ? Look.hold
+        : root.entry.tone == Tone.bad ? Look.bad : root.entry.tone == Tone.active ? Look.start : Look.faint;
+
+    accessible-role: list-item;
+    accessible-label: root.entry.name + ", " + root.entry.status + ", " + root.entry.detail;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.entry.selected;
+    accessible-action-default => { root.picked(false, false); }
+
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down) {
+            root.dragging = false;
+            if (event.button == PointerEventButton.right) {
+                if (!root.entry.selected) {
+                    root.picked(false, false);
+                }
+            } else if (event.button == PointerEventButton.left) {
+                root.picked(event.modifiers.control, event.modifiers.shift);
+            }
+        } else if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
+            root.menu();
+        }
+    }
+    moved => {
+        if (root.entry.completed && !root.dragging && (abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px)) {
+            root.dragging = true;
+            root.drag-out();
+        }
+    }
+    double-clicked => { root.opened(); }
+
+    Rectangle {
+        x: 6px;
+        y: 1px;
+        width: parent.width - 12px;
+        height: parent.height - 2px;
+        border-radius: 12px;
+        border-width: root.entry.focused ? 1px : 0px;
+        border-color: Look.edge;
+        background: root.entry.selected ? Look.raised : root.has-hover ? Look.raised.with-alpha(0.5) : transparent;
+        animate background { duration: Look.quick; }
+        clip: true;
+        // Süren indirme satırını doldurur
+        if root.entry.tone == Tone.active && root.entry.fraction > 0: Fill {
+            fraction: root.entry.fraction;
+            radius: 12px;
+            tint: Look.start-fill;
+        }
+    }
+
+    Line {
+        x: 6px;
+        width: parent.width - 12px;
+        Rectangle {
+            width: 38px;
+            height: root.height;
+            Tick {
+                opacity: root.lively || self.has-hover ? 1 : root.choosing ? 0.6 : 0;
+                animate opacity { duration: Look.quick; }
+                checked: root.entry.selected;
+                label: root.entry.name;
+                clicked => { root.toggled(); }
+            }
+        }
+        for column in root.columns: Rectangle {
+            width: column.id == "name" ? root.name-width : column.width;
+            height: root.height;
+            clip: true;
+            if column.id == "name": Line {
+                padding-left: Dir.rtl ? 14px : 0px;
+                padding-right: Dir.rtl ? 0px : 14px;
+                spacing: 12px;
+                CategoryIcon { width: root.compact ? 26px : 38px; height: self.width; border-radius: root.compact ? 8px : 11px; category: root.entry.category; }
+                if !root.compact: VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 3px;
+                    Label { text: root.entry.name; color: Look.text; font-size: 13px; font-weight: 600; }
+                    Label { text: root.entry.detail; color: root.entry.detail-bad ? Look.bad : Look.faint; font-size: 12px; }
+                }
+                // Ad ve ayrıntı yan yana: ad önce gelir, kalan yeri ayrıntı alır
+                if root.compact: beside := Rectangle {
+                    horizontal-stretch: 1;
+                    height: root.height;
+                    property <length> name-part: min(name.preferred-width, max(self.width * 0.55, self.width - rest.preferred-width - 14px));
+                    name := Label { x: Dir.x(0px, self.width, parent.width); width: beside.name-part; text: root.entry.name; color: Look.text; font-size: 13px; font-weight: 600; }
+                    rest := Label { x: Dir.x(beside.name-part + 14px, self.width, parent.width); width: max(0px, parent.width - beside.name-part - 14px); text: root.entry.detail; color: root.entry.detail-bad ? Look.bad : Look.faint; font-size: 12px; }
+                }
+            }
+            if column.id == "size": Label { x: Dir.rtl ? 8px : 0px; width: parent.width - 8px; text: root.entry.size; color: Look.soft; font-size: 13px; }
+            if column.id == "speed": Label { x: Dir.rtl ? 8px : 0px; width: parent.width - 8px; text: root.entry.speed; color: Look.start; font-size: 13px; }
+            if column.id == "eta": Label { x: Dir.rtl ? 8px : 0px; width: parent.width - 8px; text: root.entry.eta; color: Look.soft; font-size: 13px; }
+            if column.id == "status": Two { x: Dir.rtl ? 8px : 0px; width: parent.width - 8px; top: root.entry.status; bottom: root.entry.note; tint: root.tint; weight: root.entry.tone == Tone.active ? 600 : 400; }
+            if column.id == "date": Two { x: Dir.rtl ? 8px : 0px; width: parent.width - 8px; top: root.entry.date; bottom: root.entry.time; tint: Look.soft; }
+        }
+        Line {
+            width: 134px;
+            height: root.height;
+            RowButton {
+                height: root.compact ? 28px : 32px;
+                shown: root.lively || root.entry.can-pause || root.entry.can-start;
+                outline: root.entry.can-pause ? Icons.pause : root.entry.can-start ? Icons.play : Icons.open-out;
+                tip: root.entry.can-pause ? T.t("pause") : root.entry.can-start ? T.t("resume") : T.t("open_file");
+                text-color: root.entry.can-pause || root.entry.can-start ? Look.start : Look.soft;
+                clicked => { root.act(root.entry.can-pause ? "pause" : root.entry.can-start ? "start" : "open"); }
+            }
+            RowButton { height: root.compact ? 28px : 32px; shown: root.lively; outline: Icons.folder-open; tip: T.t("show_in_folder"); clicked => { root.act("reveal"); } }
+            RowButton { height: root.compact ? 28px : 32px; shown: root.lively; outline: Icons.trash; tip: T.t("remove"); hover-text-color: Look.bad; clicked => { root.act("remove"); } }
+            RowButton { height: root.compact ? 28px : 32px; shown: root.lively; outline: Icons.more; tip: T.t("more_actions"); clicked => { root.menu(); } }
+        }
+    }
+}
+
+component HeaderCell inherits Rectangle {
+    in property <Column> column;
+    in property <bool> resizable;
+    in property <string> sorted-by;
+    in property <bool> ascending;
+    callback sort;
+    callback resize(length);
+    callback fit;
+    callback menu;
+    /// Başlık bu kadar kaydırılıp bırakıldı
+    callback move(length);
+
+    private property <bool> far;
+    private property <length> shift: drag.pressed && root.far ? drag.mouse-x - drag.pressed-x : 0px;
+    z: root.shift != 0px ? 1 : 0;
+
+    drag := TouchArea {
+        width: parent.width - 8px;
+        x: 0px;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: root.column.title;
+        accessible-action-default => { root.sort(); }
+        moved => {
+            if (abs(self.mouse-x - self.pressed-x) > 6px) {
+                root.far = true;
+            }
+        }
+        pointer-event(event) => {
+            if (event.kind != PointerEventKind.up) {
+                return;
+            }
+            if (event.button == PointerEventButton.right) {
+                root.menu();
+            } else if (event.button == PointerEventButton.left) {
+                if (root.far) {
+                    root.move(self.mouse-x - self.pressed-x);
+                } else {
+                    root.sort();
+                }
+                root.far = false;
+            }
+        }
+    }
+    Rectangle {
+        x: root.shift;
+        width: parent.width - 6px;
+        background: root.shift != 0px ? Look.raised : transparent;
+        border-radius: 6px;
+        Line {
+            spacing: 4px;
+            Label {
+                text: root.column.title;
+                color: drag.has-hover || root.sorted-by == root.column.id ? Look.text : Look.faint;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            if root.sorted-by == root.column.id: Rectangle {
+                width: 12px;
+                height: 12px;
+                Icon {
+                    width: 12px;
+                    height: 12px;
+                    outline: root.ascending ? Icons.up : Icons.down;
+                    stroke: Look.start;
+                }
+            }
+        }
+    }
+    if root.resizable: edge := TouchArea {
+        x: Dir.x(root.width - 8px, 8px, root.width);
+        width: 8px;
+        mouse-cursor: col-resize;
+        moved => {
+            if (self.pressed) {
+                root.resize((self.mouse-x - self.pressed-x) * (Dir.rtl ? -1 : 1));
+            }
+        }
+        double-clicked => { root.fit(); }
+        Rectangle {
+            x: 3px;
+            width: 1px;
+            height: 14px;
+            background: edge.has-hover || edge.pressed ? Look.start : Look.line;
+        }
+    }
+}
+
+component SectionTitle inherits Rectangle {
+    in property <bool> compact;
+    in property <string> name;
+    in property <string> count;
+    accessible-role: text;
+    accessible-label: root.name;
+    Line {
+        x: 16px;
+        y: root.compact ? 5px : 10px;
+        width: parent.width - 32px;
+        height: 28px;
+        spacing: 8px;
+        alignment: start;
+        Text { text: root.name; color: Look.soft; font-size: 13px; font-weight: 600; }
+        Text { text: root.count; color: Look.faint; font-size: 12px; }
+    }
+}
+
+export component DownloadList inherits FocusScope {
+    in property <[Row]> rows;
+    in property <length> content;
+    /// Satırlar tek satırlık. Yükseklikler list.rs ile aynı olmalı
+    in property <bool> compact;
+    private property <length> row-height: root.compact ? 40px : 62px;
+    private property <length> heading-height: root.compact ? 34px : 40px;
+    in property <[Column]> columns;
+    in property <string> sorted-by;
+    in property <bool> ascending;
+    in property <string> all-selected; // "all" | "some" | ""
+    in property <length> fixed;
+    out property <length> name-width: max(180px, root.width - 12px - 38px - 134px - root.fixed);
+
+    in property <string> empty-title;
+    in property <string> empty-text;
+    /// "" | "search" | "welcome" | "plain"
+    in property <string> empty;
+    in property <bool> suggest-extension;
+
+    in-out property <length> scroll <=> list.content-y;
+    out property <length> page <=> list.visible-height;
+
+    callback scrolled;
+    callback clicked(string, bool, bool);
+    callback toggle(string);
+    callback opened(string);
+    callback menu(string);
+    callback act(string, string);
+    callback drag-out(string);
+    /// Boş alandan sürükleyerek seçim: listenin başından iki yükseklik
+    callback select-span(length, length);
+    callback toggle-all;
+    callback clear-selection;
+    callback sort(string);
+    callback resize(string, length);
+    callback fit(string);
+    callback move(string, length);
+    callback header-menu;
+    callback key(string, bool, bool) -> bool;
+    callback clear-search;
+    callback add;
+    callback get-extension;
+
+    key-pressed(event) => { root.key(event.text, event.modifiers.control, event.modifiers.shift) ? accept : reject }
+
+    VerticalLayout {
+        Rectangle {
+            height: root.empty == "" ? 36px : 0px;
+            visible: root.empty == "";
+            Line {
+                x: 6px;
+                width: parent.width - 12px;
+                Rectangle {
+                    width: 38px;
+                    height: 36px;
+                    Tick {
+                        checked: root.all-selected == "all";
+                        partly: root.all-selected == "some";
+                        label: T.t("select_all");
+                        clicked => { root.toggle-all(); }
+                    }
+                }
+                for column in root.columns: HeaderCell {
+                    width: column.id == "name" ? root.name-width : column.width;
+                    height: 36px;
+                    column: column;
+                    resizable: column.id != "name";
+                    sorted-by: root.sorted-by;
+                    ascending: root.ascending;
+                    sort => { root.sort(column.id); }
+                    resize(by) => { root.resize(column.id, by); }
+                    fit => { root.fit(column.id); }
+                    menu => { root.header-menu(); }
+                    move(by) => { root.move(column.id, by); }
+                }
+                Rectangle { width: 134px; height: 36px; }
+            }
+            Rectangle {
+                x: 6px;
+                y: parent.height - 1px;
+                width: parent.width - 12px;
+                height: 1px;
+                background: Look.line;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            list := ScrollArea {
+                width: parent.width;
+                height: parent.height;
+                content-height: max(self.height, root.content + 12px);
+                changed content-y => { root.scrolled(); }
+                changed visible-height => { root.scrolled(); }
+
+                band := TouchArea {
+                    width: list.visible-width;
+                    height: list.content-height;
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down) {
+                            root.focus();
+                            if (event.button == PointerEventButton.left && !event.modifiers.control) {
+                                root.clear-selection();
+                            }
+                        }
+                    }
+                    moved => { root.select-span(self.pressed-y, self.mouse-y); }
+                }
+                for row in root.rows: Rectangle {
+                    y: row.y;
+                    width: list.visible-width;
+                    height: row.heading ? root.heading-height : root.row-height;
+                    if row.heading: SectionTitle { compact: root.compact; name: row.name; count: row.count; }
+                    if !row.heading: RowView {
+                        entry: row;
+                        columns: root.columns;
+                        name-width: root.name-width;
+                        choosing: root.all-selected != "";
+                        compact: root.compact;
+                        picked(control, shift) => { root.focus(); root.clicked(row.id, control, shift); }
+                        toggled => { root.focus(); root.toggle(row.id); }
+                        opened => { root.opened(row.id); }
+                        menu => { root.menu(row.id); }
+                        act(action) => { root.act(row.id, action); }
+                        drag-out => { root.drag-out(row.id); }
+                    }
+                }
+                if band.pressed && abs(band.mouse-y - band.pressed-y) > 4px: Rectangle {
+                    x: min(band.pressed-x, band.mouse-x);
+                    y: min(band.pressed-y, band.mouse-y);
+                    width: abs(band.mouse-x - band.pressed-x);
+                    height: abs(band.mouse-y - band.pressed-y);
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Look.start;
+                    background: Look.start-fill;
+                }
+            }
+            if root.empty != "": VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                Rectangle {
+                    height: 92px;
+                    Rectangle {
+                        width: 84px;
+                        height: 84px;
+                        border-radius: 26px;
+                        background: Look.start-fill;
+                        Icon {
+                            width: 38px;
+                            height: 38px;
+                            outline: root.empty == "search" ? Icons.search : root.empty == "welcome" ? Icons.drop : Icons.inbox;
+                            stroke: Look.start;
+                        }
+                    }
+                }
+                Text { text: root.empty-title; color: Look.text; font-size: 19px; font-weight: 600; horizontal-alignment: center; }
+                HorizontalLayout {
+                    alignment: center;
+                    Text { width: min(self.preferred-width, 460px); text: root.empty-text; color: Look.faint; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 10px;
+                    padding-top: 8px;
+                    if root.empty == "search": Button { icon-size: 0px; text: T.t("clear_search"); clicked => { root.clear-search(); } }
+                    if root.empty == "welcome": StartButton { height: 38px; icon-size: 15px; outline: Icons.plus; text: T.t("new_download"); clicked => { root.add(); } }
+                    if root.empty == "welcome" && root.suggest-extension: Button { height: 38px; outline: Icons.puzzle; text: T.t("get_extension"); clicked => { root.get-extension(); } }
+                }
+            }
+        }
+    }
+}

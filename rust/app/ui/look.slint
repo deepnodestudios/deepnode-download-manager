@@ -1,0 +1,40 @@
+// Bütün pencerelerin renkleri, koyu ve açık. Mavi-turkuaz (logodaki geçiş): başlatan ve süren iş;
+// yeşil: bitti; sarı: bekliyor; kırmızı: sorun var.
+
+export global Look {
+    in property <bool> dark: true;
+
+    /// En arkadaki zemin, üstündeki paneller, onların üstündeki düğmeler
+    out property <color> ground: root.dark ? #0e1117 : #f1f4f9;
+    out property <color> panel: root.dark ? #161a22 : #ffffff;
+    out property <color> raised: root.dark ? #222833 : #e6ebf3;
+    out property <color> hover: root.dark ? #2e3644 : #d6deea;
+    out property <color> field: root.dark ? #0f131a : #ffffff;
+    out property <color> line: root.dark ? #232936 : #dfe5ee;
+    out property <color> edge: root.dark ? #384152 : #bcc6d6;
+    out property <color> focus: root.dark ? #eef2f8 : #141c2a;
+
+    out property <color> text: root.dark ? #eef2f8 : #141c2a;
+    out property <color> soft: root.dark ? #bdc6d6 : #3d495d;
+    out property <color> faint: root.dark ? #8b96aa : #5c697f;
+
+    out property <color> start: root.dark ? #58a6ff : #1a63cf;
+    out property <color> on-start: root.dark ? #04152b : #ffffff;
+    /// Ana düğmeler
+    out property <brush> brand: root.dark ? @linear-gradient(100deg, #5aa2ff 0%, #35d0c0 100%) : @linear-gradient(100deg, #1a63cf 0%, #0b7f86 100%);
+    out property <brush> brand-hover: root.dark ? @linear-gradient(100deg, #7ab5ff 0%, #5adccf 100%) : @linear-gradient(100deg, #1555b6 0%, #086d74 100%);
+
+    out property <color> good: root.dark ? #45d297 : #0d6b40;
+    out property <color> hold: root.dark ? #f3bd57 : #855300;
+    out property <color> bad: root.dark ? #ff928c : #a5211d;
+    /// Aynıları yüzey dolgusu olarak
+    out property <color> start-fill: root.dark ? #58a6ff26 : #1a63cf1a;
+    out property <color> good-fill: root.dark ? #45d29722 : #1c8f5a1c;
+    out property <color> hold-fill: root.dark ? #f3bd5722 : #e0a03026;
+    out property <color> bad-fill: root.dark ? #ff928c22 : #d8433d1a;
+
+    out property <color> shade: root.dark ? #05070bb8 : #141c2a59;
+    out property <color> shadow: root.dark ? #000000a0 : #141c2a38;
+
+    out property <duration> quick: 130ms;
+}

@@ -1,0 +1,118 @@
+// Sağ tık menüsü. Kendi penceresinde açılır: ana pencerenin kenarında kesilmez.
+
+import { Dir, Icon } from "common.slint";
+import { Icons } from "icons.slint";
+import { Look } from "look.slint";
+
+export enum MenuKind { command, separator, group, child }
+
+export struct MenuRow {
+    text: string,
+    icon: string,
+    /// Kısayol tuşu
+    hint: string,
+    kind: MenuKind,
+    checked: bool,
+    danger: bool,
+    open: bool,
+}
+
+component MenuLine inherits TouchArea {
+    in property <MenuRow> entry;
+    in property <bool> current;
+    callback chosen;
+    callback hovered;
+    private property <length> start: root.entry.kind == MenuKind.child ? 56px : 37px;
+    private property <length> end: root.entry.hint != "" ? key.preferred-width + 28px : root.entry.kind == MenuKind.group ? 34px : 14px;
+
+    height: 34px;
+    min-width: root.start + label.preferred-width + root.end;
+    mouse-cursor: pointer;
+    accessible-role: button;
+    accessible-label: root.entry.text;
+    accessible-checkable: root.entry.checked;
+    accessible-checked: root.entry.checked;
+    accessible-action-default => { root.chosen(); }
+    clicked => { root.chosen(); }
+    changed has-hover => { if (self.has-hover) { root.hovered(); } }
+
+    Rectangle {
+        border-radius: 7px;
+        background: root.current ? (root.entry.danger ? Look.bad-fill : Look.raised) : transparent;
+    }
+    Icon {
+        x: Dir.x(root.start - 26px, self.width, root.width);
+        width: 15px;
+        height: 15px;
+        outline: root.entry.checked ? Icons.check : root.entry.icon == "" ? "" : Icons.by(root.entry.icon);
+        stroke: root.entry.checked ? Look.start : root.entry.danger ? Look.bad : Look.faint;
+    }
+    label := Text {
+        x: Dir.x(root.start, self.width, root.width);
+        width: root.width - root.start - root.end;
+        text: root.entry.text;
+        color: root.entry.danger ? Look.bad : Look.text;
+        font-size: 13px;
+        font-weight: root.entry.checked ? 600 : 400;
+        horizontal-alignment: Dir.rtl ? right : left;
+        overflow: elide;
+    }
+    key := Text {
+        x: Dir.x(root.width - self.width - 12px, self.width, root.width);
+        text: root.entry.hint;
+        color: Look.faint;
+        font-size: 11px;
+    }
+    if root.entry.kind == MenuKind.group: Icon {
+        x: Dir.x(root.width - self.width - 11px, self.width, root.width);
+        width: 13px;
+        height: 13px;
+        outline: root.entry.open ? Icons.up : Icons.down;
+        stroke: Look.faint;
+    }
+}
+
+export component MenuWindow inherits Window {
+    in property <bool> dark <=> Look.dark;
+    in property <bool> rtl <=> Dir.rtl;
+    in property <string> text-font <=> root.default-font-family;
+    in property <[MenuRow]> rows;
+    in property <int> current: -1;
+    /// Menü açılmadan genişliği bilinsin diye yazılar tek tek ölçülür
+    in property <string> probe;
+    out property <length> probe-width: measure.preferred-width;
+    callback chosen(int);
+    callback hovered(int);
+    callback key(string);
+
+    no-frame: true;
+    always-on-top: true;
+    background: Look.panel;
+    default-font-size: 13px;
+    title: "DDM";
+    forward-focus: keys;
+
+    measure := Text { visible: false; text: root.probe; font-size: 13px; font-weight: 600; }
+    keys := FocusScope {
+        key-pressed(event) => { root.key(event.text); accept }
+        VerticalLayout {
+            padding: 6px;
+            for row[index] in root.rows: VerticalLayout {
+                if row.kind == MenuKind.separator: Rectangle {
+                    height: 9px;
+                    Rectangle {
+                        width: parent.width - 16px;
+                        height: 1px;
+                        background: Look.line;
+                    }
+                }
+                if row.kind != MenuKind.separator: MenuLine {
+                    entry: row;
+                    current: index == root.current;
+                    chosen => { root.chosen(index); }
+                    hovered => { root.hovered(index); }
+                }
+            }
+        }
+    }
+}

@@ -27,3 +27,7 @@ Thumbs.db
 *.pfx
 imza_sifresi.txt
 *.pass
+
+# Rust
+rust/target/
+dist_rust/

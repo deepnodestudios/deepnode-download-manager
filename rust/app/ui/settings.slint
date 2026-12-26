@@ -1,0 +1,399 @@
+// Ayarlar. Değişiklikler anında kaydedilir; ayrıca kaydetmek gerekmez.
+
+import { Button, Dir, Icon, QuietButton } from "common.slint";
+import { Icons } from "icons.slint";
+import { Look } from "look.slint";
+import { Cfg, Entry, Field, Heading, Label, Line, Note, Pick, ScrollArea, Setting, Switch, T, TextBox } from "widgets.slint";
+
+export struct Login { host: string, user: string }
+
+component Tab inherits TouchArea {
+    in property <string> text;
+    in property <string> outline;
+    in property <bool> on;
+    height: 38px;
+    mouse-cursor: pointer;
+    accessible-role: tab;
+    accessible-label: root.text;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.on;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        border-radius: 10px;
+        background: root.on ? Look.raised : root.has-hover ? Look.raised.with-alpha(0.5) : transparent;
+        animate background { duration: Look.quick; }
+    }
+    Icon {
+        x: Dir.x(12px, self.width, root.width);
+        width: 16px;
+        height: 16px;
+        outline: root.outline;
+        stroke: root.on ? Look.start : Look.faint;
+    }
+    Label {
+        x: Dir.x(39px, self.width, root.width);
+        width: root.width - 45px;
+        text: root.text;
+        color: root.on ? Look.text : Look.soft;
+        font-size: 13px;
+        font-weight: root.on ? 600 : 400;
+    }
+}
+
+component Group inherits Rectangle {
+    in property <string> title;
+    border-radius: 14px;
+    background: Look.panel;
+    border-width: 1px;
+    border-color: Look.line;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 18px;
+        Heading { text: root.title; }
+        @children
+    }
+}
+
+component Two inherits HorizontalLayout {
+    spacing: 14px;
+}
+
+component FolderEntry inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> key;
+    in property <string> placeholder;
+    spacing: 8px;
+    alignment: stretch;
+    Entry { title: root.title; key: root.key; placeholder: root.placeholder; }
+    VerticalLayout {
+        alignment: end;
+        Button {
+            height: 36px;
+            outline: Icons.folder-open;
+            text: T.t("choose");
+            clicked => { Pages.browse(root.key); }
+        }
+    }
+}
+
+component StateMark inherits Rectangle {
+    in property <string> state;
+    width: 22px;
+    Icon {
+        width: 22px;
+        height: 22px;
+        outline: root.state == "on" ? Icons.check-circle : root.state == "old" ? Icons.warning : Icons.puzzle;
+        stroke: root.state == "on" ? Look.good : root.state == "old" ? Look.hold : Look.faint;
+    }
+}
+
+/// Eklentinin kurulu ve bağlı olup olmadığı
+component Connection inherits Rectangle {
+    in property <string> state: Pages.extension-state;
+    min-height: 64px;
+    border-radius: 12px;
+    background: root.state == "on" ? Look.good-fill : root.state == "old" ? Look.hold-fill : Look.raised.with-alpha(0.6);
+    HorizontalLayout {
+        padding: 13px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 13px;
+        if !Dir.rtl: StateMark { state: root.state; }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Label { text: T.t(root.state == "on" ? "ext_on" : root.state == "old" ? "ext_old" : "ext_off"); color: Look.text; font-size: 14px; font-weight: 600; }
+            Note { text: Pages.extension-note; }
+        }
+        if Dir.rtl: StateMark { state: root.state; }
+    }
+}
+
+export global Pages {
+    callback browse(key: string);
+    callback open-store(browser: string);
+    callback add-login(host: string, user: string, pass: string);
+    callback remove-login(index: int);
+    callback reset-types;
+    in property <[Login]> logins;
+    in property <[string]> language-names;
+    in property <string> language-codes;
+    in property <bool> proxy-pass-set;
+    /// "on" | "old" | "off"
+    in property <string> extension-state: "off";
+    in property <string> extension-note;
+}
+
+export component SettingsPage inherits Rectangle {
+    in-out property <int> tab;
+    background: Look.ground;
+    private property <bool> shown;
+    init => { root.shown = true; }
+    opacity: root.shown ? 1 : 0;
+    animate opacity { duration: 140ms; }
+
+    TouchArea { }
+    Line {
+        cross-axis-alignment: stretch;
+        Rectangle {
+            width: 206px;
+            VerticalLayout {
+                padding: 14px;
+                padding-top: 18px;
+                spacing: 3px;
+                alignment: start;
+                Label { height: 38px; text: T.t("settings"); color: Look.text; font-size: 20px; font-weight: 600; }
+                Tab { text: T.t("set_general"); outline: Icons.sliders; on: root.tab == 0; clicked => { root.tab = 0; } }
+                Tab { text: T.t("set_folders"); outline: Icons.folder; on: root.tab == 1; clicked => { root.tab = 1; } }
+                Tab { text: T.t("set_downloads"); outline: Icons.download; on: root.tab == 2; clicked => { root.tab = 2; } }
+                Tab { text: T.t("set_browser"); outline: Icons.puzzle; on: root.tab == 3; clicked => { root.tab = 3; } }
+                Tab { text: T.t("set_network"); outline: Icons.globe; on: root.tab == 4; clicked => { root.tab = 4; } }
+                Tab { text: T.t("set_alerts"); outline: Icons.bell; on: root.tab == 5; clicked => { root.tab = 5; } }
+            }
+        }
+        area := ScrollArea {
+            horizontal-stretch: 1;
+            content-height: max(self.height, page.preferred-height);
+            page := HorizontalLayout {
+                width: area.visible-width;
+                alignment: center;
+                VerticalLayout {
+                    width: min(720px, area.visible-width);
+                    padding: 18px;
+                    padding-bottom: 26px;
+                    spacing: 14px;
+                    alignment: start;
+
+                    // ---- Genel ----
+                    if root.tab == 0: Group {
+                        title: T.t("set_look");
+                        Two {
+                            Pick {
+                                title: T.t("language");
+                                key: "language";
+                                values: Pages.language-codes;
+                                choices: Pages.language-names;
+                            }
+                            Pick {
+                                title: T.t("theme");
+                                key: "theme";
+                                values: "system,light,dark";
+                                choices: [T.t("theme_system"), T.t("theme_light"), T.t("theme_dark")];
+                            }
+                        }
+                        Two {
+                            Pick {
+                                title: T.t("list_view");
+                                key: "listView";
+                                values: "wide,compact";
+                                choices: [T.t("view_wide"), T.t("view_compact")];
+                            }
+                            Setting { horizontal-stretch: 1; }
+                        }
+                    }
+                    if root.tab == 0: Group {
+                        title: T.t("set_start");
+                        Switch { key: "launchOnStartup"; text: T.t("start_with_windows"); }
+                        Switch { key: "startMinimized"; text: T.t("start_hidden"); note: T.t("start_hidden_note"); enabled: Cfg.on("launchOnStartup"); }
+                        Switch { key: "minimizeToTrayOnClose"; text: T.t("close_to_tray"); note: T.t("close_to_tray_note"); }
+                    }
+
+                    // ---- Klasörler ----
+                    if root.tab == 1: Group {
+                        title: T.t("main_folder");
+                        FolderEntry { key: "downloadDir"; title: T.t("main_folder_note"); }
+                        Switch { key: "useCategoryFolders"; text: T.t("sort_folders"); note: T.t("sort_folders_note"); }
+                    }
+                    if root.tab == 1 && Cfg.on("useCategoryFolders"): Group {
+                        title: T.t("category_folders");
+                        Note { text: T.t("category_folders_note"); }
+                        for category in ["Video", "Music", "Compressed", "Documents", "Programs", "Images", "General"]: FolderEntry {
+                            title: T.t("cat_" + category);
+                            key: "categoryDirs." + category;
+                            placeholder: Cfg.s("downloadDir") + "\\" + category;
+                        }
+                    }
+
+                    // ---- İndirme ----
+                    if root.tab == 2: Group {
+                        title: T.t("set_speed");
+                        Two {
+                            Pick {
+                                title: T.t("at_once");
+                                key: "maxConcurrentDownloads";
+                                values: "1,2,3,4,5,8,10";
+                                choices: ["1", "2", "3 · " + T.t("recommended"), "4", "5", "8", "10"];
+                            }
+                            Pick {
+                                title: T.t("parts_per_file");
+                                key: "defaultSegments";
+                                values: "1,4,8,16,32";
+                                choices: ["1", "4", "8 · " + T.t("recommended"), "16", "32"];
+                            }
+                        }
+                        Note { text: T.t("parts_note"); }
+                        Two {
+                            Entry { title: T.t("speed_limit"); key: "speedLimitMb"; placeholder: T.t("unlimited"); unit: T.t("unit_mbs"); }
+                            Setting { horizontal-stretch: 1; }
+                        }
+                    }
+                    if root.tab == 2: Group {
+                        title: T.t("set_behavior");
+                        Switch { key: "autoStartDownloads"; text: T.t("start_at_once"); note: T.t("start_at_once_note"); }
+                        Switch { key: "autoResume"; text: T.t("auto_resume"); note: T.t("auto_resume_note"); }
+                        Switch { key: "preventSleep"; text: T.t("stay_awake"); note: T.t("stay_awake_note"); }
+                        Pick {
+                            title: T.t("same_name");
+                            key: "duplicateAction";
+                            values: "rename,overwrite";
+                            choices: [T.t("same_name_rename"), T.t("same_name_replace")];
+                        }
+                    }
+                    if root.tab == 2: Group {
+                        title: T.t("set_safety");
+                        Switch { key: "virusScanEnabled"; text: T.t("scan_files"); note: T.t("scan_files_note"); }
+                        if Cfg.on("virusScanEnabled"): Entry { title: T.t("scanner_path"); key: "virusScannerPath"; placeholder: "Windows Defender"; }
+                        Switch { key: "autoUpdateYtDlp"; text: T.t("video_engine_update"); note: T.t("video_engine_update_note"); }
+                    }
+
+                    // ---- Tarayıcı ----
+                    if root.tab == 3: Group {
+                        title: T.t("extension");
+                        Connection { }
+                        Note { text: T.t("extension_note"); }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: Dir.rtl ? end : start;
+                            Button { height: 36px; outline: Icons.external; text: "Chrome · Edge · Brave · Opera"; clicked => { Pages.open-store("chrome"); } }
+                            Button { height: 36px; outline: Icons.external; text: "Firefox"; clicked => { Pages.open-store("firefox"); } }
+                        }
+                    }
+                    if root.tab == 3: Group {
+                        title: T.t("capture");
+                        Switch { key: "captureEnabled"; text: T.t("capture_on"); note: T.t("capture_on_note"); }
+                        Switch { key: "clipboardWatch"; text: T.t("watch_clipboard"); note: T.t("watch_clipboard_note"); enabled: Cfg.on("captureEnabled"); }
+                        Pick {
+                            title: T.t("bypass_key");
+                            hint: T.t("bypass_key_note");
+                            key: "captureBypassKey";
+                            values: "Shift,Control,None";
+                            choices: ["Shift", "Ctrl", T.t("none")];
+                            enabled: Cfg.on("captureEnabled");
+                        }
+                        Switch { key: "enableFileFiltering"; text: T.t("filter_types"); note: T.t("filter_types_note"); enabled: Cfg.on("captureEnabled"); }
+                    }
+                    if root.tab == 3 && Cfg.on("captureEnabled") && Cfg.on("enableFileFiltering"): Group {
+                        title: T.t("file_types");
+                        for list in [
+                            { key: "capturedExtensions", title: T.t("types_captured") },
+                            { key: "ignoredExtensions", title: T.t("types_ignored") },
+                        ]: Setting {
+                            title: list.title;
+                            TextBox {
+                                height: 78px;
+                                label: list.title;
+                                text: Cfg.s(list.key);
+                                property <string> stored: Cfg.s(list.key);
+                                changed stored => { self.text = self.stored; }
+                                edited(text) => { Cfg.write(list.key, text); }
+                            }
+                        }
+                        Line {
+                            spacing: 12px;
+                            Note { horizontal-stretch: 1; text: T.t("types_note"); }
+                            Button { outline: Icons.rerun; text: T.t("restore_defaults"); clicked => { Pages.reset-types(); } }
+                        }
+                    }
+
+                    // ---- Bağlantı ----
+                    if root.tab == 4: Group {
+                        title: T.t("connection");
+                        Two {
+                            Pick {
+                                title: T.t("retries");
+                                key: "maxRetries";
+                                values: "0,3,5,10";
+                                choices: [T.t("no_retry"), "3", "5 · " + T.t("recommended"), "10"];
+                            }
+                            Entry { title: T.t("timeout"); key: "connectionTimeoutSec"; input-type: InputType.number; unit: T.t("unit_seconds"); }
+                        }
+                    }
+                    if root.tab == 4: Group {
+                        title: T.t("proxy");
+                        Switch { key: "proxyEnabled"; text: T.t("proxy_on"); note: T.t("proxy_note"); }
+                        if Cfg.on("proxyEnabled"): Two {
+                            Entry { title: T.t("proxy_host"); key: "proxyHost"; placeholder: "socks5://127.0.0.1"; }
+                            Entry { title: T.t("proxy_port"); key: "proxyPort"; input-type: InputType.number; }
+                        }
+                        if Cfg.on("proxyEnabled"): Two {
+                            Entry { title: T.t("user_name"); key: "proxyUser"; placeholder: T.t("optional"); }
+                            Entry { title: T.t("password"); key: "proxyPass"; input-type: InputType.password; placeholder: Pages.proxy-pass-set ? "••••••••" : T.t("optional"); }
+                        }
+                    }
+                    if root.tab == 4: Group {
+                        title: T.t("site_logins");
+                        Note { text: T.t("site_logins_note"); }
+                        for login[index] in Pages.logins: Rectangle {
+                            height: 44px;
+                            border-radius: 10px;
+                            background: Look.raised.with-alpha(0.5);
+                            Line {
+                                padding-left: 14px;
+                                padding-right: 6px;
+                                spacing: 10px;
+                                Rectangle { width: 15px; height: 15px; Icon { width: 15px; height: 15px; outline: Icons.login; stroke: Look.faint; } }
+                                Label { horizontal-stretch: 1; text: login.host; color: Look.text; font-size: 13px; font-weight: 600; }
+                                Label { text: login.user; color: Look.soft; font-size: 13px; }
+                                QuietButton { icon-size: 15px; inset: 8px; outline: Icons.trash; tip: T.t("remove"); hover-text-color: Look.bad; clicked => { Pages.remove-login(index); } }
+                            }
+                        }
+                        Two {
+                            Setting { horizontal-stretch: 1; title: T.t("site"); host := Field { placeholder: "example.com"; } }
+                            Setting { horizontal-stretch: 1; title: T.t("user_name"); user := Field { } }
+                        }
+                        Two {
+                            Setting { horizontal-stretch: 1; title: T.t("password"); pass := Field { input-type: InputType.password; } }
+                            Setting {
+                                horizontal-stretch: 1;
+                                title: " ";
+                                HorizontalLayout {
+                                    alignment: Dir.rtl ? end : start;
+                                    Button {
+                                        height: 36px;
+                                        outline: Icons.plus;
+                                        text: T.t("add");
+                                        enabled: host.text != "" && user.text != "";
+                                        clicked => {
+                                            Pages.add-login(host.text, user.text, pass.text);
+                                            host.text = "";
+                                            user.text = "";
+                                            pass.text = "";
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---- Bildirimler ----
+                    if root.tab == 5: Group {
+                        title: T.t("when_finished");
+                        Switch { key: "notifyOnComplete"; text: T.t("notify_done"); }
+                        Switch { key: "soundNotifications"; text: T.t("sound_done"); }
+                        Switch { key: "showCompleteDialog"; text: T.t("window_done"); note: T.t("window_done_note"); }
+                    }
+                    if root.tab == 5: Group {
+                        title: T.t("other_windows");
+                        Switch { key: "showProgressWindow"; text: T.t("window_progress"); note: T.t("window_progress_note"); }
+                        Switch { key: "confirmOnDelete"; text: T.t("ask_before_remove"); }
+                    }
+                    if root.tab == 5: Group {
+                        title: T.t("privacy");
+                        Switch { key: "telemetryEnabled"; text: T.t("crash_reports"); note: T.t("crash_reports_note"); }
+                    }
+                }
+            }
+        }
+    }
+}

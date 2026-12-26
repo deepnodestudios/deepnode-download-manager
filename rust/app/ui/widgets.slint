@@ -1,0 +1,819 @@
+// Pencerelerin yapı taşları (DeepNode Copy ile ortak): rows that mirror for right-to-left languages, scrolling,
+// text fields and selection lists.
+
+import { CheckBox, Dir, Icon, QuietButton, Tip } from "common.slint";
+import { Icons } from "icons.slint";
+import { Look } from "look.slint";
+
+/// Arayüz metinleri. `lang` değişince hepsi kendiliğinden yenilenir.
+export global T {
+    in property <string> lang: "en";
+    pure callback tr(lang: string, key: string) -> string;
+    pure callback fill(lang: string, key: string, value: string) -> string;
+    pure callback count(lang: string, key: string, n: int) -> string;
+    pure public function t(key: string) -> string {
+        root.tr(root.lang, key)
+    }
+    /// Metindeki tek boşluğu ({n}, {name}…) doldurur.
+    pure public function v(key: string, value: string) -> string {
+        root.fill(root.lang, key, value)
+    }
+    /// Sayıya göre doğru çoğul biçim.
+    pure public function n(key: string, n: int) -> string {
+        root.count(root.lang, key, n)
+    }
+}
+
+/// Okumanın başladığı yandan başlayan satır.
+export component Line inherits FlexboxLayout {
+    flex-wrap: no-wrap;
+    flex-direction: Dir.rtl ? row-reverse : row;
+    alignment: stretch;
+    cross-axis-alignment: center;
+}
+
+/// Sığmayınca "…" ile kesilen metin; `tip` verilirse ipucu olarak gösterir.
+export component Label inherits Text {
+    in property <string> tip;
+    overflow: elide;
+    horizontal-alignment: Dir.rtl ? right : left;
+    if root.tip != "": Tooltip {
+        Tip { text: root.tip; font: root.font-family; }
+    }
+}
+
+/// Satırın seçim kutusu.
+export component Tick inherits TouchArea {
+    in property <bool> checked;
+    in property <bool> partly;
+    in property <string> label;
+
+    width: 16px;
+    height: 16px;
+    mouse-cursor: pointer;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: root.checked || root.partly ? Look.start : root.has-hover ? Look.soft : Look.edge;
+        background: root.checked || root.partly ? Look.start : Look.field;
+    }
+    if root.checked || root.partly: Icon {
+        width: 12px;
+        height: 12px;
+        outline: root.checked ? Icons.check : Icons.minus;
+        stroke: Look.on-start;
+    }
+}
+
+component ScrollBar inherits TouchArea {
+    in property <length> content;
+    in property <length> page;
+    in-out property <length> position;
+
+    private property <length> hidden: max(0px, root.content - root.page);
+    private property <length> thumb: max(28px, root.height * (root.page / max(1px, root.content)));
+    private property <length> free: max(1px, root.height - root.thumb);
+    private property <length> grabbed-at;
+    private property <length> position-then;
+
+    visible: root.hidden > 0px;
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+            private-bar.jump();
+            root.grabbed-at = root.mouse-y;
+            root.position-then = root.position;
+        }
+    }
+    moved => {
+        if (root.pressed) {
+            root.position = -clamp(-root.position-then + (root.mouse-y - root.grabbed-at) * (root.hidden / root.free), 0px, root.hidden);
+        }
+    }
+    private-bar := Rectangle {
+        // Tutamacın yanına tıklayınca oraya gider.
+        function jump() {
+            if (root.mouse-y < self.y || root.mouse-y > self.y + self.height) {
+                root.position = -clamp((root.mouse-y - root.thumb / 2) * (root.hidden / root.free), 0px, root.hidden);
+            }
+        }
+        x: 2px;
+        y: root.hidden > 0px ? root.free * (-root.position / root.hidden) : 0px;
+        width: 6px;
+        height: root.thumb;
+        border-radius: 3px;
+        background: Look.faint.with-alpha(root.has-hover || root.pressed ? 0.7 : 0.4);
+    }
+}
+
+export component ScrollArea inherits Rectangle {
+    out property <length> visible-width <=> area.width;
+    out property <length> visible-height <=> area.height;
+    in-out property <length> content-width <=> area.content-width;
+    in-out property <length> content-height <=> area.content-height;
+    in-out property <length> content-y <=> area.content-y;
+
+    clip: true;
+    area := Flickable {
+        mouse-drag-pan-enabled: false;
+        width: root.width;
+        height: root.height;
+        @children
+    }
+    ScrollBar {
+        x: Dir.rtl ? 0px : root.width - self.width;
+        width: 10px;
+        height: root.height;
+        content: root.content-height;
+        page: root.visible-height;
+        position <=> root.content-y;
+    }
+}
+
+/// Slint, doğrudan içindeki `for`un yalnız görünen satırlarını kurar; bunu bu adla tanır.
+export component ListView inherits ScrollArea {
+    accessible-role: list;
+    @children
+}
+
+component MenuLine inherits TouchArea {
+    in property <string> text;
+    in property <string> outline;
+    height: 28px;
+    mouse-cursor: pointer;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        border-radius: 6px;
+        background: root.has-hover ? Look.hover : transparent;
+    }
+    Icon {
+        x: Dir.x(10px, self.width, root.width);
+        width: 13px;
+        height: 13px;
+        outline: root.outline;
+        stroke: Look.soft;
+    }
+    Text {
+        x: Dir.x(32px, self.width, root.width);
+        text: root.text;
+        color: Look.text;
+        font-size: 13px;
+    }
+}
+
+/// Tek satırlık metin; sağ tıkta bilinen menüsüyle.
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> label;
+    in property <string> placeholder;
+    in property <string> font;
+    in property <bool> enabled: true;
+    in property <InputType> input-type <=> input.input-type;
+    out property <bool> active <=> input.has-focus;
+    callback edited(string);
+    callback accepted;
+
+    forward-focus: input;
+    horizontal-stretch: 1;
+    min-width: 60px;
+    clip: true;
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-value <=> root.text;
+    accessible-placeholder-text: root.placeholder;
+    accessible-action-set-value(value) => {
+        input.text = value;
+        root.edited(value);
+    }
+
+    // Metnin altında durur: metin sağ tıkla ilgilenmez.
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                input.focus();
+                menu.show();
+            }
+        }
+    }
+    Text {
+        x: Dir.x(0px, self.width, root.width);
+        width: root.width;
+        visible: input.text == "" && input.preedit-text == "";
+        text: root.placeholder;
+        color: Look.faint;
+        font-size: 13px;
+        font-family: root.font;
+        overflow: elide;
+        horizontal-alignment: Dir.rtl ? right : left;
+    }
+    input := TextInput {
+        private property <length> cursor;
+        // Metin kutudan uzunsa imleç görünür kalsın.
+        function follow() {
+            if (self.preferred-width < root.width) {
+                self.x = 0px;
+            } else if (self.cursor + self.x > root.width - 2px) {
+                self.x = root.width - self.cursor - 2px;
+            } else if (self.cursor + self.x < 0px) {
+                self.x = -self.cursor;
+            }
+        }
+        x: 0px;
+        width: max(root.width, self.preferred-width + 2px);
+        height: root.height;
+        enabled: root.enabled;
+        accessible-role: none;
+        vertical-alignment: center;
+        horizontal-alignment: Dir.rtl ? right : left;
+        color: Look.text;
+        selection-background-color: Look.start;
+        selection-foreground-color: Look.on-start;
+        font-size: 13px;
+        font-family: root.font;
+        // Yazılmıyorken metnin başı görünür
+        changed has-focus => { if (!self.has-focus) { self.x = 0px; } }
+        changed text => { if (!self.has-focus) { self.x = 0px; } }
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+        cursor-position-changed(position) => {
+            self.cursor = position.x;
+            self.follow();
+        }
+    }
+    menu := PopupWindow {
+        x: 8px;
+        y: root.height + 4px;
+        width: 160px;
+        height: 4 * 28px + 10px;
+        Rectangle {
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Look.edge;
+            background: Look.panel;
+            VerticalLayout {
+                padding: 5px;
+                MenuLine { text: T.t("edit_cut"); outline: Icons.cut; clicked => { input.cut(); root.edited(input.text); } }
+                MenuLine { text: T.t("edit_copy"); outline: Icons.copy; clicked => { input.copy(); } }
+                MenuLine { text: T.t("edit_paste"); outline: Icons.paste; clicked => { input.paste(); root.edited(input.text); } }
+                MenuLine { text: T.t("edit_select_all"); outline: Icons.select-all; clicked => { input.select-all(); } }
+            }
+        }
+    }
+}
+
+export component Select inherits FocusScope {
+    in property <string> label;
+    in property <[string]> choices;
+    in property <int> current;
+    /// Listenin kapalı kutudan geniş olması gerekiyorsa
+    in property <length> list-width;
+    callback chosen(int);
+
+    height: 36px;
+    focus-on-click: false;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.choices[root.current];
+    accessible-expandable: true;
+    accessible-expanded: list.is-open;
+    accessible-action-default => { list.show(); }
+    accessible-action-expand => { list.show(); }
+
+    function move(by: int) {
+        if (root.current + by >= 0 && root.current + by < root.choices.length) {
+            root.chosen(root.current + by);
+        }
+    }
+    key-pressed(event) => {
+        if (event.text == Key.UpArrow) {
+            root.move(-1);
+            return accept;
+        }
+        if (event.text == Key.DownArrow) {
+            root.move(1);
+            return accept;
+        }
+        if (event.text == Key.Return || event.text == " ") {
+            list.show();
+            return accept;
+        }
+        if (event.text == Key.Escape && list.is-open) {
+            list.close();
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        border-radius: 9px;
+        border-width: root.has-focus ? 2px : 1px;
+        border-color: root.has-focus ? Look.focus : touch.has-hover ? Look.faint : Look.edge;
+        animate border-color { duration: Look.quick; }
+        background: Look.field;
+    }
+    Label {
+        x: Dir.x(11px, self.width, root.width);
+        width: root.width - 38px;
+        text: root.choices[root.current];
+        color: Look.text;
+        font-size: 13px;
+    }
+    Icon {
+        x: Dir.x(root.width - self.width - 10px, self.width, root.width);
+        width: 14px;
+        height: 14px;
+        outline: Icons.down;
+        stroke: Look.soft;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { list.show(); }
+    }
+    list := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: max(root.width, root.list-width);
+        height: min(root.choices.length * 30px + 10px, 280px);
+        Rectangle {
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Look.edge;
+            background: Look.panel;
+            drop-shadow-blur: 20px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: Look.shadow;
+            ScrollArea {
+                x: 1px;
+                y: 5px;
+                width: parent.width - 2px;
+                height: parent.height - 10px;
+                content-height: root.choices.length * 30px;
+                // Seçili olan görünür
+                content-y: -clamp(root.current * 30px - self.height / 2, 0px, max(0px, root.choices.length * 30px - self.height));
+                for choice[i] in root.choices: option := TouchArea {
+                    x: 4px;
+                    y: i * 30px;
+                    width: parent.width - 8px;
+                    height: 30px;
+                    mouse-cursor: pointer;
+                    accessible-role: list-item;
+                    accessible-label: choice;
+                    accessible-item-selectable: true;
+                    accessible-item-selected: i == root.current;
+                    accessible-item-index: i;
+                    accessible-action-default => { self.clicked(); }
+                    clicked => {
+                        root.chosen(i);
+                        list.close();
+                    }
+                    Rectangle {
+                        border-radius: 7px;
+                        background: option.has-hover ? Look.raised : i == root.current ? Look.start-fill : transparent;
+                    }
+                    Label {
+                        x: Dir.x(9px, self.width, parent.width);
+                        width: parent.width - 18px;
+                        text: choice;
+                        color: Look.text;
+                        font-size: 13px;
+                        font-weight: i == root.current ? 600 : 400;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Başlık ve altında bir denetim.
+export component Setting inherits VerticalLayout {
+    /// Yan yana duran ayarlar eşit genişlikte olsun
+    preferred-width: 120px;
+    in property <string> title;
+    in property <string> hint;
+    spacing: 6px;
+    alignment: start;
+    Label {
+        text: root.title;
+        color: Look.soft;
+        font-size: 12px;
+    }
+    @children
+    if root.hint != "": Text {
+        text: root.hint;
+        color: Look.faint;
+        font-size: 12px;
+        wrap: word-wrap;
+        horizontal-alignment: Dir.rtl ? right : left;
+    }
+}
+
+/// Bir yüzeyin biten kısmı, okumanın başladığı yandan.
+export component Fill inherits Rectangle {
+    in property <float> fraction;
+    in property <color> tint;
+    in property <length> radius;
+    Rectangle {
+        // Sondaki yuvarlak köşelere varana dek önü düz
+        private property <length> behind: min(root.radius, self.width);
+        private property <length> front: clamp(root.radius - (root.width - self.width), 0px, self.width);
+        x: Dir.x(0px, self.width, root.width);
+        width: root.width * clamp(root.fraction, 0, 1);
+        animate width { duration: 220ms; easing: ease-out; }
+        border-top-left-radius: Dir.rtl ? self.front : self.behind;
+        border-bottom-left-radius: Dir.rtl ? self.front : self.behind;
+        border-top-right-radius: Dir.rtl ? self.behind : self.front;
+        border-bottom-right-radius: Dir.rtl ? self.behind : self.front;
+        background: root.tint;
+    }
+}
+
+/// Kenarlıklı metin kutusu.
+export component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> label <=> input.label;
+    in property <string> placeholder <=> input.placeholder;
+    in property <string> font <=> input.font;
+    /// Baştaki simge ve sondaki birim ("MB/sn")
+    in property <string> outline;
+    in property <string> unit;
+    in property <bool> clearable;
+    in property <bool> enabled: true;
+    in property <InputType> input-type: InputType.text;
+    out property <bool> active <=> input.active;
+    callback edited(string);
+    /// Enter'a basıldı ya da kutudan çıkıldı
+    callback committed(string);
+    /// Yalnız Enter: pencerenin asıl düğmesi yerine geçer
+    callback submitted;
+
+    private property <length> before: root.outline == "" ? 12px : 35px;
+    private property <length> after: root.unit != "" ? unit-text.preferred-width + 20px : root.clearable && root.text != "" ? 32px : 12px;
+
+    forward-focus: input;
+    horizontal-stretch: 1;
+    height: 36px;
+    opacity: root.enabled ? 1 : 0.45;
+    border-radius: 9px;
+    border-width: input.active ? 2px : 1px;
+    border-color: input.active ? Look.start : hover.has-hover ? Look.faint : Look.edge;
+    animate border-color { duration: Look.quick; }
+    background: Look.field;
+    changed active => {
+        if (!root.active) {
+            root.committed(root.text);
+        }
+    }
+    hover := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+    if root.outline != "": Icon {
+        x: Dir.x(12px, self.width, root.width);
+        width: 15px;
+        height: 15px;
+        outline: root.outline;
+        stroke: Look.faint;
+    }
+    input := TextField {
+        x: Dir.rtl ? root.after : root.before;
+        width: parent.width - root.before - root.after;
+        height: parent.height;
+        enabled: root.enabled;
+        input-type: root.input-type;
+        edited(text) => { root.edited(text); }
+        accepted => { root.committed(root.text); root.submitted(); }
+    }
+    unit-text := Text {
+        visible: root.unit != "";
+        x: Dir.x(root.width - self.width - 12px, self.width, root.width);
+        text: root.unit;
+        color: Look.faint;
+        font-size: 12px;
+    }
+    if root.clearable && root.text != "": QuietButton {
+        x: Dir.x(root.width - self.width - 5px, self.width, root.width);
+        width: 26px;
+        height: 26px;
+        icon-size: 13px;
+        inset: 6px;
+        outline: Icons.x;
+        tip: T.t("clear");
+        clicked => {
+            root.text = "";
+            root.edited("");
+            input.focus();
+        }
+    }
+}
+
+/// Çok satırlı metin kutusu.
+export component TextBox inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> label;
+    in property <string> placeholder;
+    callback edited(string);
+    forward-focus: input;
+    border-radius: 8px;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Look.start : Look.edge;
+    background: Look.field;
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-value: root.text;
+    accessible-action-set-value(value) => {
+        input.text = value;
+        root.edited(value);
+    }
+    if root.text == "": Text {
+        x: 11px;
+        y: 9px;
+        width: parent.width - 22px;
+        text: root.placeholder;
+        color: Look.faint;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    ScrollArea {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 8px;
+        content-height: max(self.height, input.preferred-height + 10px);
+        input := TextInput {
+            x: 7px;
+            y: 5px;
+            width: parent.width - 24px;
+            height: max(parent.height - 10px, self.preferred-height);
+            accessible-role: none;
+            single-line: false;
+            wrap: char-wrap;
+            color: Look.text;
+            selection-background-color: Look.start;
+            selection-foreground-color: Look.on-start;
+            font-size: 13px;
+            edited => { root.edited(self.text); }
+        }
+    }
+}
+
+/// İlerleme çubuğu.
+export component Bar inherits Rectangle {
+    in property <float> fraction;
+    in property <color> tint: Look.start;
+    height: 8px;
+    border-radius: self.height / 2;
+    background: Look.raised;
+    clip: true;
+    Fill {
+        fraction: root.fraction;
+        tint: root.tint;
+        radius: root.height / 2;
+    }
+}
+
+/// Bölüm başlığı.
+export component Heading inherits Label {
+    color: Look.text;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+/// Açıklama metni.
+export component Note inherits Text {
+    color: Look.faint;
+    font-size: 12px;
+    wrap: word-wrap;
+    horizontal-alignment: Dir.rtl ? right : left;
+}
+
+/// Tıklanabilir küçük seçim düğmesi.
+export component Chip inherits TouchArea {
+    in property <string> text;
+    in property <string> outline;
+    in property <bool> on;
+    height: 30px;
+    width: content.preferred-width + 24px;
+    mouse-cursor: pointer;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.on ? Look.start : Look.line;
+        background: root.on ? Look.start-fill : root.has-hover ? Look.raised : transparent;
+        animate background, border-color { duration: Look.quick; }
+    }
+    content := Text {
+        text: root.text;
+        color: root.on ? Look.text : Look.soft;
+        font-size: 12px;
+        font-weight: root.on ? 600 : 400;
+    }
+}
+
+/// Pencere içi iletişim kutusunun çerçevesi: başlık, içerik, alttaki düğmeler.
+export component Sheet inherits FocusScope {
+    in property <string> title;
+    in property <length> sheet-width: 480px;
+    in property <length> sheet-height: box.preferred-height;
+    in property <bool> closable: true;
+    callback closed;
+    private property <bool> shown;
+    init => { self.focus(); root.shown = true; }
+    opacity: root.shown ? 1 : 0;
+    animate opacity { duration: 140ms; easing: ease-out; }
+    key-pressed(event) => {
+        if (event.text == Key.Escape && root.closable) {
+            root.closed();
+            return accept;
+        }
+        accept
+    }
+    Rectangle { background: Look.shade; }
+    TouchArea { scroll-event => { accept } } // arkaya tıklama geçmesin; yanlışlıkla kapanıp yazılanlar kaybolmasın
+    Rectangle {
+        width: min(root.sheet-width, root.width - 40px);
+        height: min(root.sheet-height, root.height - 40px);
+        y: (root.height - self.height) / 2 + (root.shown ? 0px : 14px);
+        animate y { duration: 180ms; easing: ease-out; }
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: Look.line;
+        background: Look.panel;
+        drop-shadow-blur: 40px;
+        drop-shadow-offset-y: 12px;
+        drop-shadow-color: Look.shadow;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        box := VerticalLayout {
+            padding: 20px;
+            padding-top: 16px;
+            spacing: 14px;
+            Line {
+                height: 28px;
+                Label {
+                    horizontal-stretch: 1;
+                    text: root.title;
+                    color: Look.text;
+                    font-size: 16px;
+                    font-weight: 600;
+                    tip: "";
+                }
+                if root.closable: QuietButton {
+                    width: 28px;
+                    height: 28px;
+                    icon-size: 15px;
+                    inset: 6px;
+                    outline: Icons.x;
+                    tip: T.t("close");
+                    clicked => { root.closed(); }
+                }
+            }
+            @children
+        }
+    }
+}
+
+/// Uygulama ayarları. Her değişiklik anında kaydedilir.
+export global Cfg {
+    /// Ayarlar her değiştiğinde artar; okuyan her yer yenilenir
+    in property <int> rev;
+    pure callback read(rev: int, key: string) -> string;
+    pure callback index(rev: int, key: string, values: string) -> int;
+    callback write(key: string, value: string);
+    callback choose(key: string, values: string, index: int);
+    pure public function s(key: string) -> string { root.read(root.rev, key) }
+    pure public function on(key: string) -> bool { root.read(root.rev, key) == "true" }
+}
+
+/// Açma/kapama anahtarı.
+export component Toggle inherits Rectangle {
+    in property <bool> on;
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.on ? Look.start : Look.hover;
+    animate background { duration: Look.quick; }
+    Rectangle {
+        x: root.on != Dir.rtl ? 21px : 3px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: root.on ? Look.on-start : Look.soft;
+        animate x { duration: Look.quick; easing: ease-out; }
+    }
+}
+
+/// Bir ayarın anahtarı: solda ne yaptığı, sağda açık mı.
+export component Switch inherits Rectangle {
+    in property <string> key;
+    in property <string> text;
+    in property <string> note;
+    in property <bool> enabled: true;
+    opacity: root.enabled ? 1 : 0.45;
+    FocusScope {
+        focus-on-click: false;
+        enabled: root.enabled;
+        accessible-role: switch;
+        accessible-label: root.text;
+        accessible-description: root.note;
+        accessible-checkable: true;
+        accessible-checked: Cfg.on(root.key);
+        accessible-action-default => { root.flip(); }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.flip();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            x: -8px;
+            y: -5px;
+            width: parent.width + 16px;
+            height: parent.height + 10px;
+            border-radius: 9px;
+            border-width: parent.has-focus ? 2px : 0px;
+            border-color: Look.focus;
+            background: touch.has-hover && root.enabled ? Look.raised.with-alpha(0.45) : transparent;
+            animate background { duration: Look.quick; }
+        }
+    }
+    function flip() {
+        if (root.enabled) {
+            Cfg.write(root.key, Cfg.on(root.key) ? "false" : "true");
+        }
+    }
+    HorizontalLayout {
+        spacing: 16px;
+        if Dir.rtl: VerticalLayout { alignment: center; Toggle { on: Cfg.on(root.key); } }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                accessible-role: none;
+                text: root.text;
+                color: Look.text;
+                font-size: 13px;
+                wrap: word-wrap;
+                horizontal-alignment: Dir.rtl ? right : left;
+            }
+            if root.note != "": Note { accessible-role: none; text: root.note; }
+        }
+        if !Dir.rtl: VerticalLayout { alignment: center; Toggle { on: Cfg.on(root.key); } }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.flip(); }
+    }
+}
+
+/// Bir ayarın seçim listesi; `values` virgülle ayrılmış değerler.
+export component Pick inherits Setting {
+    in property <string> key;
+    in property <string> values;
+    in property <[string]> choices;
+    in property <bool> enabled: true;
+    horizontal-stretch: 1;
+    Select {
+        label: root.title;
+        enabled: root.enabled;
+        choices: root.choices;
+        current: Cfg.index(Cfg.rev, root.key, root.values);
+        chosen(i) => { Cfg.choose(root.key, root.values, i); }
+    }
+}
+
+/// Bir ayarın metin kutusu.
+export component Entry inherits Setting {
+    in property <string> key;
+    in property <string> placeholder;
+    in property <bool> enabled: true;
+    in property <InputType> input-type: InputType.text;
+    in property <string> unit;
+    horizontal-stretch: 1;
+    Field {
+        unit: root.unit;
+        label: root.title;
+        text: Cfg.s(root.key);
+        placeholder: root.placeholder;
+        enabled: root.enabled;
+        input-type: root.input-type;
+        committed(text) => { if (text != Cfg.s(root.key)) { Cfg.write(root.key, text); self.text = Cfg.s(root.key); } }
+        property <string> stored: Cfg.s(root.key);
+        changed stored => { self.text = self.stored; }
+    }
+}

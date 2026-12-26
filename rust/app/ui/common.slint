@@ -1,0 +1,203 @@
+// Bütün pencerelerin temel parçaları. Simge çizgileri: lucide (ISC lisansı).
+
+import { Look } from "look.slint";
+
+export global Dir {
+    in property <bool> rtl;
+    pure public function x(x: length, width: length, parent-width: length) -> length {
+        rtl ? parent-width - x - width : x
+    }
+}
+
+export global Fonts {
+    in property <string> mono: "Consolas";
+}
+
+// lucide simgesi: `outline` 24 x 24 ızgaradaki çizgileridir.
+export component Icon inherits Path {
+    in property <string> outline;
+    commands: outline;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke-width: 2px * (self.width / 24px);
+    stroke-line-cap: round;
+    stroke-line-join: round;
+}
+
+export component CheckBox inherits FocusScope {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> checked;
+    callback toggled;
+
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggled(); }
+
+    key-pressed(event) => {
+        if (event.text == Key.Return || event.text == " ") {
+            root.toggled();
+            return accept;
+        }
+        reject
+    }
+
+    height: 18px;
+    Rectangle {
+        x: Dir.x(0px, self.width, root.width);
+        width: 18px;
+        height: 18px;
+        border-radius: 5px;
+        border-width: root.has-focus ? 2px : 1px;
+        border-color: root.has-focus ? Look.focus : root.checked ? Look.start : Look.edge;
+        background: root.checked ? Look.start : Look.field;
+        if root.checked: Icon {
+            width: 14px;
+            height: 14px;
+            outline: "M20 6 9 17l-5-5";
+            stroke: Look.on-start;
+        }
+    }
+    Text {
+        x: Dir.x(27px, self.width, root.width);
+        width: root.width - 27px;
+        text: root.label;
+        color: Look.text;
+        font-size: 13px;
+        horizontal-alignment: Dir.rtl ? right : left;
+        overflow: elide;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+export component Tip inherits Rectangle {
+    in property <string> text;
+    in property <string> font;
+    width: min(label.preferred-width, 440px) + 16px;
+    height: label.preferred-height + 10px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Look.edge;
+    background: Look.raised;
+    label := Text {
+        width: min(self.preferred-width, 440px);
+        text: root.text;
+        font-family: root.font;
+        color: Look.text;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+}
+
+/// Simgeli ve (boş değilse) yazılı düğme.
+export component Button inherits FocusScope {
+    in property <string> text;
+    /// Ekran okuyucunun söylediği; yazısız düğmede ipucu.
+    in property <string> tip;
+    in property <string> outline;
+    in property <bool> filled-icon;
+    in property <length> icon-size: 14px;
+    in property <length> inset: 14px;
+    in property <length> radius: 8px;
+    in property <int> weight: 400;
+    in property <brush> color: Look.raised;
+    in property <brush> hover-color: Look.hover;
+    in property <brush> text-color: Look.text;
+    in property <brush> hover-text-color: root.text-color;
+    in property <color> outline-color: transparent;
+    /// Sağında açılır liste oku
+    in property <bool> drops;
+    out property <bool> hovered <=> touch.has-hover;
+    callback clicked;
+
+    private property <bool> hover: touch.has-hover && root.enabled;
+    private property <length> before-text: root.icon-size == 0px ? 0px : root.icon-size + 6px;
+    private property <length> content: root.text == "" ? root.icon-size : root.before-text + label.preferred-width;
+
+    /// Yazısı kadar geniş; genişliği ayrıca verilen düğmeler için.
+    out property <length> preferred-content: root.content + 2 * root.inset + (root.drops ? 18px : 0px);
+    width: root.preferred-content;
+    height: 32px;
+    opacity: root.enabled ? 1 : 0.42;
+    focus-on-click: false;
+    accessible-role: button;
+    accessible-label: root.text == "" ? root.tip : root.text;
+    accessible-description: root.text == "" ? "" : root.tip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+
+    key-pressed(event) => {
+        if (event.text == Key.Return || event.text == " ") {
+            root.clicked();
+            return accept;
+        }
+        reject
+    }
+
+    Rectangle {
+        border-radius: min(root.radius, self.height / 2);
+        border-width: root.has-focus ? 2px : 1px;
+        border-color: root.has-focus ? Look.focus : root.outline-color;
+        background: touch.pressed && root.enabled ? root.color : root.hover ? root.hover-color : root.color;
+        animate background { duration: Look.quick; }
+    }
+    if root.drops: Icon {
+        x: Dir.x(root.width - self.width - root.inset + 2px, self.width, root.width);
+        width: 13px;
+        height: 13px;
+        outline: "M6 9l6 6 6-6";
+        stroke: Look.faint;
+    }
+    icon := Icon {
+        private property <length> at: (root.width - root.content - (root.drops ? 18px : 0px)) / 2;
+        x: Dir.x(self.at, self.width, root.width);
+        width: root.icon-size;
+        height: root.icon-size;
+        outline: root.outline;
+        stroke: label.color;
+        fill: root.filled-icon ? label.color : transparent;
+    }
+    label := Text {
+        x: Dir.x((root.width - root.content - (root.drops ? 18px : 0px)) / 2 + root.before-text, self.width, root.width);
+        accessible-role: none; // düğme söylüyor
+        text: root.text;
+        color: root.hover ? root.hover-text-color : root.text-color;
+        font-size: 13px;
+        font-weight: root.weight;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if root.tip != "": Tooltip {
+        Tip { text: root.tip; }
+    }
+}
+
+/// Bir işi başlatır: ekranda bir tane olur.
+export component StartButton inherits Button {
+    icon-size: 0px;
+    inset: 20px;
+    weight: 600;
+    color: Look.brand;
+    hover-color: Look.brand-hover;
+    text-color: Look.on-start;
+}
+
+/// Yalnız imleç üzerindeyken belirginleşir.
+export component QuietButton inherits Button {
+    icon-size: 0px;
+    inset: 10px;
+    color: transparent;
+    hover-color: Look.raised;
+    text-color: Look.soft;
+    hover-text-color: Look.text;
+}

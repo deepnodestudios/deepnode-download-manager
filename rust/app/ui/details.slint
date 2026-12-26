@@ -1,0 +1,205 @@
+// Seçili indirmenin ayrıntıları: sağdaki panel. Seçim değiştikçe içeriği de değişir.
+
+import { Button, Dir, Icon, QuietButton, StartButton } from "common.slint";
+import { Icons } from "icons.slint";
+import { CategoryIcon, Tone } from "list.slint";
+import { Look } from "look.slint";
+import { Bar, Fill, Label, Line, Note, ScrollArea, T } from "widgets.slint";
+
+/// `action`: yanındaki düğmenin yaptığı iş; boşsa düğme yok
+export struct Fact { label: string, value: string, action: string }
+
+export struct Detail {
+    id: string,
+    name: string,
+    category: string,
+    status: string,
+    tone: Tone,
+    fraction: float,
+    percent: string,
+    amount: string,
+    speed: string,
+    remaining: string,
+    running: bool,
+    completed: bool,
+    can-pause: bool,
+    can-start: bool,
+    /// Hata varsa: ne oldu, ne yapılabilir, onaran düğme
+    problem: string,
+    advice: string,
+    fix: string,
+    fix-text: string,
+}
+
+component FactLine inherits VerticalLayout {
+    in property <Fact> fact;
+    callback act(string);
+    spacing: 3px;
+    Label { text: root.fact.label; color: Look.faint; font-size: 12px; }
+    Line {
+        spacing: 4px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.fact.value;
+            color: Look.text;
+            font-size: 13px;
+            wrap: char-wrap;
+            horizontal-alignment: Dir.rtl ? right : left;
+        }
+        if root.fact.action != "": QuietButton {
+            width: 28px;
+            height: 26px;
+            icon-size: 14px;
+            inset: 7px;
+            outline: root.fact.action == "reveal" ? Icons.folder-open : root.fact.action == "open-source" ? Icons.external : Icons.copy;
+            tip: root.fact.action == "reveal" ? T.t("show_in_folder") : root.fact.action == "open-source" ? T.t("open_page") : T.t("copy");
+            clicked => { root.act(root.fact.action); }
+        }
+    }
+}
+
+component Wide inherits Rectangle {
+    in property <string> text;
+    in property <string> outline;
+    in property <bool> main;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 36px;
+    horizontal-stretch: 1;
+    min-width: 60px;
+    if root.main: StartButton { width: parent.width; height: 36px; icon-size: 15px; radius: 10px; outline: root.outline; text: root.text; enabled: root.enabled; clicked => { root.clicked(); } }
+    if !root.main: Button { width: parent.width; height: 36px; icon-size: 15px; radius: 10px; outline: root.outline; text: root.text; enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+export component DetailPanel inherits Rectangle {
+    in property <Detail> item;
+    in property <[Fact]> facts;
+    in property <[float]> parts;
+    in property <int> selected-count;
+    callback act(string);
+    callback closed;
+
+    private property <color> tint: item.tone == Tone.good ? Look.good : item.tone == Tone.hold ? Look.hold
+        : item.tone == Tone.bad ? Look.bad : item.tone == Tone.active ? Look.start : Look.faint;
+
+    border-radius: 14px;
+    background: Look.panel;
+    border-width: 1px;
+    border-color: Look.line;
+    clip: true;
+    accessible-role: groupbox;
+    accessible-label: T.t("details");
+
+    TouchArea { } // arkadaki listeye tıklama geçmesin (dar pencerede üstüne açılır)
+    VerticalLayout {
+        Line {
+            height: 48px;
+            padding-left: 18px;
+            padding-right: 10px;
+            Label { horizontal-stretch: 1; text: T.t("details"); color: Look.soft; font-size: 13px; font-weight: 600; }
+            QuietButton { width: 30px; height: 30px; icon-size: 15px; inset: 7px; outline: Icons.x; tip: T.t("close"); clicked => { root.closed(); } }
+        }
+        if root.item.id == "": VerticalLayout {
+            alignment: center;
+            padding: 24px;
+            Note { text: root.selected-count > 1 ? T.n("selected_count", root.selected-count) : T.t("details_hint"); horizontal-alignment: center; font-size: 13px; }
+        }
+        if root.item.id != "": area := ScrollArea {
+            vertical-stretch: 1;
+            content-height: max(self.height, page.preferred-height);
+            page := VerticalLayout {
+                width: area.visible-width;
+                padding: 18px;
+                padding-top: 2px;
+                spacing: 16px;
+                alignment: start;
+
+                Line {
+                    spacing: 12px;
+                    CategoryIcon { width: 44px; height: 44px; category: root.item.category; }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.item.name;
+                        color: Look.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        wrap: char-wrap;
+                        horizontal-alignment: Dir.rtl ? right : left;
+                    }
+                }
+
+                // Biten kısım kadar dolan kutu
+                Rectangle {
+                    height: 86px;
+                    border-radius: 12px;
+                    background: Look.ground;
+                    clip: true;
+                    Fill {
+                        fraction: root.item.fraction;
+                        radius: 12px;
+                        tint: root.item.completed ? Look.good-fill : root.item.tone == Tone.bad ? Look.bad-fill : root.item.tone == Tone.hold ? Look.hold-fill : Look.start-fill;
+                    }
+                    Line {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 1px;
+                            Label { text: root.item.completed ? root.item.amount : root.item.percent; color: Look.text; font-size: 25px; font-weight: 600; }
+                            Label { text: root.item.completed ? root.item.status : root.item.amount; color: root.item.completed ? Look.good : Look.soft; font-size: 12px; }
+                        }
+                        if !root.item.completed: VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: root.item.running ? root.item.speed : root.item.status; color: root.tint; font-size: 14px; font-weight: 600; horizontal-alignment: Dir.rtl ? left : right; }
+                            if root.item.running: Text { text: root.item.remaining; color: Look.soft; font-size: 12px; horizontal-alignment: Dir.rtl ? left : right; }
+                        }
+                    }
+                }
+                if root.parts.length > 1 && !root.item.completed: HorizontalLayout {
+                    height: 5px;
+                    spacing: 3px;
+                    for part in root.parts: Bar { height: 5px; horizontal-stretch: 1; fraction: part; tint: part >= 1 ? Look.good : Look.start; }
+                }
+
+                if root.item.problem != "": Rectangle {
+                    border-radius: 12px;
+                    background: Look.bad-fill;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 8px;
+                        Text { text: root.item.problem; color: Look.bad; font-size: 13px; font-weight: 600; wrap: word-wrap; horizontal-alignment: Dir.rtl ? right : left; }
+                        if root.item.advice != "": Text { text: root.item.advice; color: Look.soft; font-size: 12px; wrap: word-wrap; horizontal-alignment: Dir.rtl ? right : left; }
+                        if root.item.fix != "": HorizontalLayout {
+                            alignment: Dir.rtl ? end : start;
+                            padding-top: 2px;
+                            StartButton { height: 30px; inset: 14px; text: root.item.fix-text; clicked => { root.act(root.item.fix); } }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.item.completed: Wide { main: true; outline: Icons.open-out; text: T.t("open"); clicked => { root.act("open"); } }
+                    if root.item.can-pause: Wide { outline: Icons.pause; text: T.t("pause"); clicked => { root.act("pause"); } }
+                    if root.item.can-start && root.item.fix == "": Wide { main: true; outline: Icons.play; text: T.t("resume"); clicked => { root.act("start"); } }
+                    Wide { outline: Icons.folder-open; text: T.t("folder"); clicked => { root.act("reveal"); } }
+                    Rectangle {
+                        width: 36px;
+                        Button { width: 36px; height: 36px; icon-size: 16px; inset: 10px; radius: 10px; outline: Icons.more; tip: T.t("more_actions"); clicked => { root.act("menu"); } }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 13px;
+                    padding-top: 2px;
+                    for fact in root.facts: FactLine {
+                        fact: fact;
+                        act(action) => { root.act(action); }
+                    }
+                }
+            }
+        }
+    }
+}

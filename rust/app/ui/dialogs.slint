@@ -1,0 +1,505 @@
+// Ana pencerenin içinde açılan iletişim kutuları.
+
+import { Button, CheckBox, Dir, Icon, QuietButton, StartButton } from "common.slint";
+import { Icons } from "icons.slint";
+import { Look } from "look.slint";
+import { Bar, Cfg, Chip, Entry, Field, Label, Line, ListView, Note, Pick, ScrollArea, Select, Setting, Sheet, Switch, T, TextBox, Tick } from "widgets.slint";
+
+export enum Dialog { none, delete, rename, speed, refresh, clear, queue, batch, sniffer, scheduler, about, shortcuts, message }
+
+export struct Pickable { name: string, detail: string, kind: string, on: bool }
+export struct Shortcut { keys: string, text: string }
+
+export global Panel {
+    in-out property <Dialog> open: Dialog.none;
+    in property <string> name;
+    in property <string> text;
+    in property <string> error;
+    in property <bool> busy;
+    in-out property <string> input;
+    in-out property <bool> option;
+    /// Seçeneğin gösterilip gösterilmeyeceği
+    in property <bool> optional: true;
+    in property <string> address;
+
+    // Listeyi temizle
+    in property <int> missing;
+    in property <int> completed;
+
+    // Toplu ekleme ve sayfa tarama
+    in property <[Pickable]> found;
+    in property <int> chosen;
+    in-out property <string> folder;
+    in-out property <int> queue-index;
+    in property <[string]> queue-names;
+    in-out property <bool> auto-start: true;
+    in-out property <int> depth;
+    in-out property <bool> same-site: true;
+    in property <[bool]> kinds;
+
+    // Zamanlayıcı
+    in-out property <int> schedule-queue;
+    in property <string> schedule-prefix;
+
+    // Hakkında ve güncelleme
+    in property <string> version;
+    in property <string> latest;
+    in property <string> notes;
+    /// "" | "checking" | "current" | "available" | "downloading" | "installing" | "error"
+    in property <string> update;
+    in property <int> update-percent;
+    out property <image> logo: @image-url("../assets/icon.png");
+
+    in property <[Shortcut]> shortcuts;
+
+    callback done(action: string);
+    callback typed(what: string, text: string);
+    callback toggle(index: int);
+    callback toggle-kind(index: int);
+}
+
+component Buttons inherits Line {
+    in property <string> accept;
+    in property <bool> dangerous;
+    in property <bool> enabled: true;
+    in property <string> dismiss: T.t("cancel");
+    callback confirmed;
+    spacing: 8px;
+    alignment: end;
+    Button { height: 36px; inset: 18px; icon-size: 0px; text: root.dismiss; clicked => { Panel.open = Dialog.none; } }
+    if root.accept != "": StartButton {
+        height: 36px;
+        text: root.accept;
+        enabled: root.enabled && !Panel.busy;
+        color: root.dangerous ? Look.bad : Look.brand;
+        hover-color: root.dangerous ? Look.bad : Look.brand-hover;
+        text-color: root.dangerous ? Look.ground : Look.on-start;
+        clicked => { root.confirmed(); }
+    }
+}
+
+component Problem inherits Text {
+    text: Panel.error;
+    color: Look.bad;
+    font-size: 12px;
+    wrap: word-wrap;
+    horizontal-alignment: Dir.rtl ? right : left;
+}
+
+component Body inherits Text {
+    color: Look.soft;
+    font-size: 13px;
+    wrap: word-wrap;
+    horizontal-alignment: Dir.rtl ? right : left;
+}
+
+component FoundList inherits VerticalLayout {
+    in property <string> hint;
+    spacing: 6px;
+    if Panel.found.length > 0: Line {
+        height: 28px;
+        spacing: 4px;
+        Label { horizontal-stretch: 1; text: T.v("links_chosen", Panel.chosen + " / " + Panel.found.length); color: Look.soft; font-size: 12px; font-weight: 600; }
+        QuietButton { height: 28px; text: T.t("select_all"); clicked => { Panel.done("select-all"); } }
+        QuietButton { height: 28px; text: T.t("select_none"); clicked => { Panel.done("select-none"); } }
+    }
+    Rectangle {
+        // Başlık satırı gelince kutunun boyu oynamasın
+        height: Panel.found.length > 0 ? 196px : 230px;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Look.line;
+        background: Look.field;
+        clip: true;
+        if Panel.found.length == 0: Text { width: parent.width - 60px; text: root.hint; color: Look.faint; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
+        list := ListView {
+            width: parent.width;
+            height: parent.height;
+            content-height: Panel.found.length * 44px;
+            for item[index] in Panel.found: line := TouchArea {
+                y: index * 44px;
+                width: list.visible-width;
+                height: 44px;
+                clicked => { Panel.toggle(index); }
+                Rectangle { background: line.has-hover ? Look.raised.with-alpha(0.5) : transparent; }
+                Line {
+                    padding-left: 12px;
+                    padding-right: 16px;
+                    spacing: 12px;
+                    Rectangle { width: 16px; height: 16px; Tick { checked: item.on; label: item.name; clicked => { Panel.toggle(index); } } }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 1px;
+                        Label { text: item.name; color: Look.text; font-size: 13px; }
+                        Label { text: item.detail; color: Look.faint; font-size: 11px; }
+                    }
+                    if item.kind != "": Label { text: item.kind; color: Look.soft; font-size: 12px; }
+                }
+            }
+        }
+    }
+}
+
+component Target inherits HorizontalLayout {
+    spacing: 12px;
+    Setting {
+        horizontal-stretch: 2;
+        title: T.t("save_to");
+        HorizontalLayout {
+            spacing: 8px;
+            Field { text <=> Panel.folder; placeholder: T.t("folder_auto"); label: T.t("save_to"); }
+            Button { height: 36px; outline: Icons.folder-open; tip: T.t("choose_folder"); inset: 11px; clicked => { Panel.done("browse"); } }
+        }
+    }
+    Setting {
+        horizontal-stretch: 1;
+        title: T.t("queue");
+        Select { label: T.t("queue"); choices: Panel.queue-names; current: Panel.queue-index; chosen(i) => { Panel.queue-index = i; } }
+    }
+}
+
+component DeleteBox inherits Sheet {
+    title: T.t("remove_title");
+    sheet-width: 440px;
+    Body { text: Panel.text; }
+    if Panel.optional: CheckBox { label: T.t("remove_file_too"); checked <=> Panel.option; toggled => { Panel.option = !Panel.option; } }
+    if Panel.optional && Panel.option: Note { text: T.t("remove_file_note"); }
+    Buttons { accept: T.t("remove"); dangerous: true; confirmed => { Panel.done("delete"); } }
+}
+
+component InputBox inherits Sheet {
+    in property <string> prompt;
+    in property <string> hint;
+    in property <string> unit;
+    in property <string> placeholder;
+    in property <string> accept: T.t("save");
+    in property <bool> may-be-empty;
+    in property <string> action;
+    sheet-width: 460px;
+    Setting {
+        title: root.prompt;
+        hint: root.hint;
+        field := Field {
+            label: root.prompt;
+            text <=> Panel.input;
+            unit: root.unit;
+            placeholder: root.placeholder;
+            submitted => { if (root.may-be-empty || Panel.input != "") { Panel.done(root.action); } }
+            init => { self.focus(); }
+        }
+    }
+    if Panel.error != "": Problem { }
+    Buttons { accept: root.accept; enabled: root.may-be-empty || Panel.input != ""; confirmed => { Panel.done(root.action); } }
+}
+
+component RefreshBox inherits Sheet {
+    title: T.t("refresh_title");
+    sheet-width: 540px;
+    Body { text: T.t("refresh_text"); }
+    if Panel.address != "": Rectangle {
+        border-radius: 12px;
+        background: Look.start-fill;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            Label { text: T.t("refresh_easy"); color: Look.text; font-size: 13px; font-weight: 600; }
+            Body { text: T.t("refresh_easy_text"); }
+            Line { alignment: start; StartButton { height: 34px; icon-size: 14px; outline: Icons.external; text: T.t("open_page"); clicked => { Panel.done("open-page"); } } }
+        }
+    }
+    Setting {
+        title: Panel.address != "" ? T.t("refresh_manual") : T.t("new_link");
+        HorizontalLayout {
+            spacing: 8px;
+            Field { label: T.t("new_link"); text <=> Panel.input; placeholder: "https://"; outline: Icons.link; submitted => { if (Panel.input != "") { Panel.done("refresh"); } } }
+            Button { height: 36px; outline: Icons.paste; text: T.t("edit_paste"); clicked => { Panel.done("paste"); } }
+        }
+    }
+    if Panel.error != "": Problem { }
+    Buttons { accept: T.t("resume"); enabled: Panel.input != ""; confirmed => { Panel.done("refresh"); } }
+}
+
+component Choice inherits TouchArea {
+    in property <string> title;
+    in property <string> text;
+    in property <string> count;
+    in property <bool> on;
+    height: 62px;
+    mouse-cursor: pointer;
+    accessible-role: radio-button;
+    accessible-label: root.title;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        border-radius: 12px;
+        border-width: root.on ? 2px : 1px;
+        border-color: root.on ? Look.start : root.has-hover ? Look.faint : Look.line;
+        background: root.on ? Look.start-fill : transparent;
+        animate border-color, background { duration: Look.quick; }
+        Line {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+                Label { text: root.title; color: Look.text; font-size: 13px; font-weight: 600; }
+                Label { text: root.text; color: Look.faint; font-size: 12px; }
+            }
+            Label { text: root.count; color: root.on ? Look.start : Look.soft; font-size: 18px; font-weight: 600; }
+        }
+    }
+}
+
+component ClearBox inherits Sheet {
+    title: T.t("clean_list");
+    sheet-width: 460px;
+    Choice { title: T.t("clean_missing"); text: T.t("clean_missing_text"); count: Panel.missing; on: !Panel.option; clicked => { Panel.option = false; } }
+    Choice { title: T.t("clean_completed"); text: T.t("clean_completed_text"); count: Panel.completed; on: Panel.option; clicked => { Panel.option = true; } }
+    Note { text: T.t("clean_note"); }
+    Buttons {
+        accept: T.t("clean");
+        enabled: (Panel.option ? Panel.completed : Panel.missing) > 0;
+        confirmed => { Panel.done("clear"); }
+    }
+}
+
+component BatchBox inherits Sheet {
+    private property <int> mode;
+    private property <string> from: "1";
+    private property <string> to: "20";
+    title: T.t("batch_title");
+    sheet-width: 720px;
+    Line {
+        height: 32px;
+        spacing: 8px;
+        alignment: start;
+        Chip { text: T.t("batch_paste"); on: root.mode == 0; clicked => { root.mode = 0; } }
+        Chip { text: T.t("batch_numbered"); on: root.mode == 1; clicked => { root.mode = 1; } }
+    }
+    if root.mode == 0: TextBox {
+        height: 104px;
+        label: T.t("batch_paste");
+        text <=> Panel.input;
+        placeholder: T.t("batch_paste_hint");
+        edited(text) => { Panel.typed("links", text); }
+        init => { self.focus(); }
+    }
+    if root.mode == 1: HorizontalLayout {
+        height: 104px;
+        spacing: 8px;
+        Setting {
+            horizontal-stretch: 5;
+            title: T.t("batch_pattern");
+            hint: T.t("batch_pattern_note");
+            pattern := Field { label: T.t("batch_pattern"); text: "https://example.com/foto_*.jpg"; }
+        }
+        Setting { width: 84px; title: T.t("batch_from"); Field { text <=> root.from; input-type: InputType.number; label: T.t("batch_from"); } }
+        Setting { width: 84px; title: T.t("batch_to"); Field { text <=> root.to; input-type: InputType.number; label: T.t("batch_to"); } }
+        VerticalLayout {
+            padding-top: 22px;
+            alignment: start;
+            Button { height: 36px; outline: Icons.wand; text: T.t("batch_generate"); clicked => { Panel.typed("pattern", root.from + " " + root.to + " " + pattern.text); } }
+        }
+    }
+    FoundList { hint: T.t("batch_empty"); }
+    Target { }
+    CheckBox { label: T.t("start_now"); checked: Panel.auto-start; toggled => { Panel.auto-start = !Panel.auto-start; } }
+    if Panel.error != "": Problem { }
+    Buttons { accept: Panel.chosen > 0 ? T.n("download_count", Panel.chosen) : T.t("download"); enabled: Panel.chosen > 0; confirmed => { Panel.done("add-batch"); } }
+}
+
+component SnifferBox inherits Sheet {
+    title: T.t("grabber_title");
+    sheet-width: 760px;
+    HorizontalLayout {
+        spacing: 8px;
+        Field {
+            label: T.t("page_address");
+            placeholder: T.t("page_address");
+            outline: Icons.globe;
+            text <=> Panel.input;
+            submitted => { if (!Panel.busy && Panel.input != "") { Panel.done("scan"); } }
+            init => { self.focus(); }
+        }
+        StartButton { height: 36px; text: Panel.busy ? T.t("scanning") : T.t("scan"); enabled: !Panel.busy && Panel.input != ""; clicked => { Panel.done("scan"); } }
+    }
+    HorizontalLayout {
+        spacing: 14px;
+        Select {
+            width: 250px;
+            label: T.t("scan_depth");
+            choices: [T.t("depth_0"), T.t("depth_1"), T.t("depth_2"), T.t("depth_3")];
+            current: Panel.depth;
+            chosen(i) => { Panel.depth = i; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            CheckBox { label: T.t("same_site"); enabled: Panel.depth > 0; opacity: self.enabled ? 1 : 0.45; checked: Panel.same-site; toggled => { Panel.same-site = !Panel.same-site; } }
+        }
+    }
+    Line {
+        height: 32px;
+        spacing: 6px;
+        alignment: start;
+        for kind[index] in ["video", "audio", "image", "document", "archive", "program"]: Chip {
+            text: T.t("type_" + kind);
+            on: Panel.kinds[index];
+            clicked => { Panel.toggle-kind(index); }
+        }
+    }
+    if Panel.error != "": Problem { }
+    FoundList { hint: Panel.busy ? T.t("scanning") : Panel.text != "" ? Panel.text : T.t("grabber_empty"); }
+    Target { }
+    Buttons { dismiss: T.t("close"); accept: Panel.chosen > 0 ? T.n("download_count", Panel.chosen) : T.t("download"); enabled: Panel.chosen > 0; confirmed => { Panel.done("add-batch"); } }
+}
+
+component SchedulerBox inherits Sheet {
+    private property <bool> on: Cfg.on(Panel.schedule-prefix + "enabled");
+    title: T.t("schedule_title");
+    sheet-width: 580px;
+    Setting {
+        title: T.t("queue");
+        Select { label: T.t("queue"); choices: Panel.queue-names; current: Panel.schedule-queue; chosen(i) => { Panel.schedule-queue = i; Panel.done("schedule-queue"); } }
+    }
+    Switch { key: Panel.schedule-prefix + "enabled"; text: T.t("schedule_on"); note: T.t("schedule_note"); }
+    HorizontalLayout {
+        spacing: 12px;
+        Entry { title: T.t("starts_at"); key: Panel.schedule-prefix + "start"; placeholder: "02:00"; enabled: root.on; }
+        Entry { title: T.t("pauses_at"); key: Panel.schedule-prefix + "stop"; placeholder: T.t("never"); enabled: root.on; }
+    }
+    Setting {
+        title: T.t("days");
+        Line {
+            height: 32px;
+            spacing: 6px;
+            alignment: start;
+            opacity: root.on ? 1 : 0.45;
+            for day in ["1", "2", "3", "4", "5", "6", "0"]: Chip {
+                text: T.t("day_" + day);
+                enabled: root.on;
+                on: Cfg.on(Panel.schedule-prefix + "day" + day);
+                clicked => { Cfg.write(Panel.schedule-prefix + "day" + day, self.on ? "false" : "true"); }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        Pick {
+            title: T.t("schedule_after");
+            key: Panel.schedule-prefix + "after";
+            values: "nothing,sleep,shutdown,exit";
+            choices: [T.t("done_nothing"), T.t("done_sleep"), T.t("done_shutdown"), T.t("done_exit")];
+            enabled: root.on;
+        }
+        Pick {
+            title: T.t("at_once");
+            key: Panel.schedule-prefix + "max";
+            values: "1,2,3,4,5,8,10";
+            choices: ["1", "2", "3", "4", "5", "8", "10"];
+        }
+    }
+    Buttons { dismiss: T.t("close"); }
+}
+
+component AboutBox inherits Sheet {
+    title: Panel.update == "available" || Panel.update == "downloading" || Panel.update == "installing" ? T.t("update_title") : T.t("about");
+    sheet-width: 500px;
+    closable: Panel.update != "installing";
+    Line {
+        spacing: 16px;
+        Rectangle { width: 64px; height: 64px; Image { width: 64px; height: 64px; source: Panel.logo; } }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Label { text: "DeepNode Download Manager"; color: Look.text; font-size: 17px; font-weight: 600; }
+            Label { text: T.v("version", Panel.version); color: Look.soft; font-size: 13px; }
+            Label { text: "DeepNode Studios · deepnodestudios@gmail.com"; color: Look.faint; font-size: 12px; }
+        }
+    }
+    if Panel.update == "current": Line {
+        spacing: 9px;
+        Rectangle { width: 17px; height: 17px; Icon { width: 17px; height: 17px; outline: Icons.check-circle; stroke: Look.good; } }
+        Text { horizontal-stretch: 1; text: T.t("up_to_date"); color: Look.good; font-size: 13px; horizontal-alignment: Dir.rtl ? right : left; }
+    }
+    if Panel.update == "available": Text { text: T.v("update_ready", Panel.latest); color: Look.start; font-size: 14px; font-weight: 600; horizontal-alignment: Dir.rtl ? right : left; }
+    if Panel.notes != "" && Panel.update != "current": Rectangle {
+        height: 160px;
+        border-radius: 10px;
+        background: Look.field;
+        clip: true;
+        ScrollArea {
+            width: parent.width;
+            height: parent.height;
+            content-height: notes.preferred-height + 24px;
+            notes := Text { x: 14px; y: 12px; width: parent.width - 34px; text: Panel.notes; color: Look.soft; font-size: 12px; wrap: word-wrap; horizontal-alignment: Dir.rtl ? right : left; }
+        }
+    }
+    if Panel.update == "downloading": VerticalLayout {
+        spacing: 8px;
+        Label { text: T.v("update_downloading", Panel.update-percent); color: Look.text; font-size: 13px; }
+        Bar { fraction: Panel.update-percent / 100; }
+    }
+    if Panel.update == "installing": Body { text: T.t("update_installing"); color: Look.good; }
+    if Panel.update == "error": Body { text: Panel.error != "" ? Panel.error : T.t("update_check_failed"); color: Look.bad; }
+    Line {
+        spacing: 8px;
+        alignment: end;
+        QuietButton { height: 36px; text: T.t("release_notes"); clicked => { Panel.done("release-notes"); } }
+        if Panel.update == "available" || (Panel.update == "error" && Panel.latest != ""): StartButton { height: 36px; text: T.t("update_now"); clicked => { Panel.done("install-update"); } }
+        if Panel.update == "" || Panel.update == "current" || Panel.update == "checking" || (Panel.update == "error" && Panel.latest == ""): Button {
+            height: 36px;
+            outline: Icons.refresh;
+            enabled: Panel.update != "checking";
+            text: Panel.update == "checking" ? T.t("checking") : T.t("check_updates");
+            clicked => { Panel.done("check-update"); }
+        }
+    }
+}
+
+component ShortcutsBox inherits Sheet {
+    title: T.t("shortcuts");
+    sheet-width: 480px;
+    VerticalLayout {
+        spacing: 2px;
+        for shortcut in Panel.shortcuts: Line {
+            height: 32px;
+            spacing: 12px;
+            Label { horizontal-stretch: 1; text: shortcut.text; color: Look.text; font-size: 13px; }
+            Rectangle {
+                width: key.preferred-width + 18px;
+                height: 24px;
+                border-radius: 6px;
+                background: Look.raised;
+                key := Text { text: shortcut.keys; color: Look.soft; font-size: 12px; font-weight: 600; }
+            }
+        }
+    }
+}
+
+component MessageBox inherits Sheet {
+    title: Panel.name;
+    sheet-width: 440px;
+    Body { text: Panel.text; }
+    Buttons { dismiss: T.t(Panel.address == "" ? "close" : "cancel"); accept: Panel.address; confirmed => { Panel.done("message"); } }
+}
+
+export component Dialogs inherits Rectangle {
+    visible: Panel.open != Dialog.none;
+    if Panel.open == Dialog.delete: DeleteBox { closed => { Panel.open = Dialog.none; } }
+    if Panel.open == Dialog.rename: InputBox { title: T.t("rename"); prompt: T.t("new_name"); accept: T.t("rename"); action: "rename"; closed => { Panel.open = Dialog.none; } }
+    if Panel.open == Dialog.speed: InputBox { title: T.t("speed_limit"); prompt: Panel.name; hint: T.t("speed_limit_hint"); unit: T.t("unit_mbs"); placeholder: T.t("unlimited"); may-be-empty: true; action: "speed"; closed => { Panel.open = Dialog.none; } }
+    if Panel.open == Dialog.queue: InputBox { title: Panel.name; prompt: T.t("queue_name"); action: "queue"; closed => { Panel.open = Dialog.none; } }
+    if Panel.open == Dialog.refresh: RefreshBox { closed => { Panel.open = Dialog.none; } }
+    if Panel.open == Dialog.clear: ClearBox { closed => { Panel.open = Dialog.none; } }
+    if Panel.open == Dialog.batch: BatchBox { closed => { Panel.open = Dialog.none; } }
+    if Panel.open == Dialog.sniffer: SnifferBox { closed => { Panel.open = Dialog.none; } }
+    if Panel.open == Dialog.scheduler: SchedulerBox { closed => { Panel.open = Dialog.none; } }
+    if Panel.open == Dialog.about: AboutBox { closed => { Panel.open = Dialog.none; } }
+    if Panel.open == Dialog.shortcuts: ShortcutsBox { closed => { Panel.open = Dialog.none; } }
+    if Panel.open == Dialog.message: MessageBox { closed => { Panel.open = Dialog.none; } }
+}
