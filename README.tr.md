@@ -14,19 +14,22 @@
 ---
 
 <p align="center">
-  <img src="https://deepnodestudios.net/DDM/assets/screen-main.png" alt="DeepNode Download Manager — ana ekran" width="85%">
+  <img src="screenshots/v2-main-tr.png" alt="DeepNode Download Manager — ana ekran" width="85%">
 </p>
 
 ## Özellikler
 
 - **Çok parçalı indirme motoru** — dosyalar 8/16 parçaya bölünüp paralel bağlantılarla indirilir; bağlantınızın tamamı kullanılır.
 - **Duraklat / devam ettir / yeniden başlat** — yarım kalan indirmeler veri kaybı olmadan sürdürülür.
-- **Video yakalama** — YouTube, Vimeo, TikTok, Twitch ve benzeri platformlardan `yt-dlp` altyapısıyla video/ses indirme (en yüksek kalite için isteğe bağlı `ffmpeg` birleştirme).
+- **Video yakalama** — YouTube, Vimeo, TikTok, Twitch ve benzeri platformlardan `yt-dlp` ve `ffmpeg` ile video/ses indirme.
 - **Tarayıcı entegrasyonu** — Chrome / Edge / Brave / Firefox için Manifest V3 eklentisi: medya üzerinde yüzen indirme butonu, sağ tık ile "DeepNode ile indir" ve sayfa medya tarayıcısı (Grabber). Bkz. [`browser-extension/`](browser-extension/README.md).
 - **Kuyruk ve zamanlayıcı** — eşzamanlı indirme limitleri, toplu indirme listeleri ve gece saatlerine planlanmış indirmeler.
 - **Akıllı kategoriler** — indirmeler Video, Müzik, Belgeler, Programlar, Arşiv ve Görseller klasörlerine otomatik ayrılır.
 - **Gerçek zamanlı istatistik** — canlı hız grafiği ve parça (chunk) bazında ilerleme göstergesi.
-- **Karanlık / aydınlık tema** — sistem tercihinizi takip eden modern arayüz.
+- **Yerel ve hafif** — Rust ile yazıldı: anında açılır, 1.x sürümlerine göre çok daha az bellek kullanır.
+- **Görev çubuğunda ilerleme** — dosyalar indikçe görev çubuğundaki simgenin kutusu dolar.
+- **Karanlık / aydınlık tema** — sistem tercihinizi izleyen modern arayüz; liste geniş ya da kompakt görünebilir.
+- **14 dil** — Türkçe, İngilizce, İspanyolca, Portekizce, Rusça, Almanca, Fransızca, Çince, Arapça, Hintçe, Endonezce, Vietnamca, Japonca ve Korece.
 - **Yerleşik güncelleme kontrolü** — yeni sürüm çıktığında haberdar olun.
 - **Tasarımı gereği özel** — reklam yok, kişisel veri takibi yok; anonim hata ve çökme telemetrisi Ayarlar'dan dilediğiniz zaman kapatılabilir. Tüm veriler bilgisayarınızda kalır.
 
@@ -34,43 +37,39 @@
 
 En güncel kurulum dosyasını [**GitHub Releases**](https://github.com/deepnodestudios/deepnode-download-manager/releases/latest) sayfasından veya ürün sayfasından indirin: **[deepnodestudios.net/DDM](https://deepnodestudios.net/DDM/)**
 
-- Windows 10/11 (64-bit) · ~118 MB kurulum dosyası
-- İlk video indirmenizde uygulama `yt-dlp`'yi otomatik indirir. En yüksek kalitede ses+görüntü birleştirme için sisteminizde **ffmpeg** kurulu olması (`PATH`'e ekli) önerilir.
+- Windows 10/11 (64-bit) · ~59 MB kurulum dosyası
+- `yt-dlp` ve `ffmpeg` kurulumun içindedir; ayrıca bir şey kurmanız gerekmez.
+- Kurulu sürümler kendini günceller; 1.x'ten 2.0'a geçiş de böyledir.
 
 ## Teknoloji Altyapısı
 
 | Katman | Teknoloji |
 | --- | --- |
-| Masaüstü kabuğu | Electron |
-| Arayüz | React 18, Vite, Chart.js (canlı hız grafiği) |
-| Yerel sunucu | Node.js, Express, WebSocket (`localhost:5000`) |
-| Video motoru | yt-dlp (+ isteğe bağlı ffmpeg) |
-| Paketleme | electron-builder (NSIS) |
+| İndirme motoru, kuyruk, yerel sunucu | Rust, tokio, reqwest (`rust/core`, `localhost:5000`) |
+| Arayüz | Rust, [Slint](https://slint.dev) (`rust/app`) |
+| Video | yt-dlp, ffmpeg |
+| Kurulum | NSIS (`rust/installer`) |
 
 ## Kaynaktan Derleme
 
-Gereksinimler: **Node.js 18+** (en iyi video kalitesi için isteğe bağlı olarak `PATH`'te **ffmpeg**).
+Gereksinimler: Windows'ta **Rust** araçları, [`bin/README.md`](bin/README.md) içinde anlatılan iki program ve kurulum dosyası için **NSIS 3**.
 
-```bash
-# 1. Bağımlılıkları kur
-npm install
-cd frontend && npm install && cd ..
-
-# 2. Geliştirme modunda çalıştır
-npm start
-
-# 3. Arayüzü derle + Windows kurulum dosyası üret (dist_exe/)
-npm run build:exe
+```powershell
+cd rust
+cargo run -p ddm                          # geliştirme
+cargo test                                # testler
+pwsh installer/package.ps1 -NoSign        # kurulum dosyası → dist_rust/
 ```
 
 ## Proje Yapısı
 
 ```
-├── electron/           # Electron ana süreci (pencere, tepsi, IPC)
-├── backend/            # Express + WebSocket sunucusu: indirme motoru, kuyruk, zamanlayıcı, video
-├── frontend/           # React arayüzü (src → dist)
+├── rust/core/          # İndirme motoru, kuyruk, zamanlayıcı, video, güncelleyici, yerel sunucu
+├── rust/app/           # Arayüz, Windows tümleşimi ve 14 dilin metinleri
+├── rust/installer/     # NSIS kurulumu
 ├── browser-extension/  # Manifest V3 tarayıcı eklentisi (Chrome/Edge/Brave/Firefox)
-└── bin/                # Pakete dahil yardımcı bileşenler
+├── bin/                # Pakete dahil yardımcı programlar
+└── electron/, backend/, frontend/   # Önceki sürüm (1.x)
 ```
 
 ## Bağlantılar
@@ -78,6 +77,10 @@ npm run build:exe
 - Web sitesi: [deepnodestudios.net/DDM](https://deepnodestudios.net/DDM/)
 - Sürümler: [github.com/deepnodestudios/deepnode-download-manager/releases](https://github.com/deepnodestudios/deepnode-download-manager/releases)
 - İletişim: [deepnodestudios@gmail.com](mailto:deepnodestudios@gmail.com)
+
+<div align="center">
+  <a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" height="60" alt="Made with Slint"></a>
+</div>
 
 ---
 
