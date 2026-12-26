@@ -99,7 +99,8 @@ Var Previous ; bu kurulumdan önceki klasör; ilk kurulumda boş
 !macro CloseApp
   StrCpy $R1 0
   ${Do}
-    nsExec::ExecToStack 'cmd /c tasklist /NH /FI "IMAGENAME eq ${EXE}" | find /I "${EXE}"'
+    ; CSV: tablo görünümü adı 25 harfte keser, uygulama açıkken de bulunamazdı
+    nsExec::ExecToStack 'cmd /c tasklist /FO CSV /NH /FI "IMAGENAME eq ${EXE}" | find /I "${EXE}"'
     Pop $R0
     Pop $R2
     ${If} $R0 != 0
