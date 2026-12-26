@@ -22,7 +22,9 @@ Unicode true
 !define EXE "${NAME}.exe"
 ; app/src/win.rs içindeki APP_ID ile aynı
 !define APP_ID "com.deepnode.app"
-!define UNINSTALLER "Uninstall DeepNode Download Manager.exe"
+!ifndef UNINSTALLER
+  !define UNINSTALLER "Uninstall DeepNode Download Manager.exe"
+!endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${GUID}"
 !define INSTALL_KEY "Software\${GUID}"
 
@@ -67,6 +69,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !insertmacro MUI_LANGUAGE "Korean"
 
 Var AllUsers
+Var Previous ; bu kurulumdan önceki klasör; ilk kurulumda boş
 
 !macro UseScope
   ${If} $AllUsers == 1
@@ -144,15 +147,32 @@ Section
   SetRegView 64
   !insertmacro CloseApp
 
-  ; Electron sürümü: kendi kaldırıcısı temizler. "--updated" kısayolları ve verileri korur.
+  ; Electron'un kaldırıcısı bu kaydı siler: önceden okunur
+  ReadRegStr $Previous SHCTX "${INSTALL_KEY}" "InstallLocation"
+
+  ; Electron sürümü: kendi kaldırıcısı temizler; bu seçeneklerle verileri ve kısayolları korur.
   ${If} ${FileExists} "$INSTDIR\resources\app\package.json"
   ${AndIf} ${FileExists} "$INSTDIR\${UNINSTALLER}"
     StrCpy $3 "/currentuser"
     ${If} $AllUsers == 1
       StrCpy $3 "/allusers"
     ${EndIf}
-    ExecWait '"$INSTDIR\${UNINSTALLER}" /S /KEEP_APP_DATA $3 --updated _?=$INSTDIR' $0
-    DetailPrint "Electron: $0"
+    ; Kaldırıcı dışarıdan çalışmalı: kendi klasöründeyken kendini kilitli bulup her şeyi geri koyar
+    InitPluginsDir
+    CopyFiles /SILENT "$INSTDIR\${UNINSTALLER}" "$PLUGINSDIR\eski-kaldirici.exe"
+    ; Başka bir dosya o an kilitliyse (antivirüs, kapanmakta olan uygulama) yeniden denenir. Hiç
+    ; olmazsa yeni sürüm yine de üstüne kurulur, yalnız eski dosyalar yer kaplar
+    StrCpy $R1 0
+    ${Do}
+      ExecWait '"$PLUGINSDIR\eski-kaldirici.exe" /S /KEEP_APP_DATA $3 --keep-shortcuts --updated _?=$INSTDIR' $0
+      DetailPrint "Electron: $0"
+      IntOp $R1 $R1 + 1
+      ${IfNot} ${FileExists} "$INSTDIR\resources\app\package.json"
+      ${OrIf} $R1 >= 3
+        ${ExitDo}
+      ${EndIf}
+      Sleep 1500
+    ${Loop}
   ${EndIf}
 
   SetOutPath "$INSTDIR"
@@ -167,10 +187,9 @@ Section
   WriteUninstaller "$INSTDIR\${UNINSTALLER}"
 
   ; Güncellemede kullanıcının sildiği masaüstü kısayolu geri gelmesin
-  ReadRegStr $0 SHCTX "${INSTALL_KEY}" "InstallLocation"
   CreateShortcut "$SMPROGRAMS\${NAME}.lnk" "$INSTDIR\${EXE}"
   !insertmacro SetShortcutId "$SMPROGRAMS\${NAME}.lnk" "${APP_ID}"
-  ${If} $0 == ""
+  ${If} $Previous == ""
   ${OrIf} ${FileExists} "$DESKTOP\${NAME}.lnk"
     CreateShortcut "$DESKTOP\${NAME}.lnk" "$INSTDIR\${EXE}"
     !insertmacro SetShortcutId "$DESKTOP\${NAME}.lnk" "${APP_ID}"
