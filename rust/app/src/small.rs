@@ -134,7 +134,9 @@ impl Add {
             _ => format!("{h}p"),
         };
         let size = |size: i64| if size > 0 { bytes(lang, size) } else { String::new() };
-        let mut list = vec![("best".to_string(), app.tr("q_best"))];
+        let top = info.and_then(|i| i.qualities.first());
+        let top = top.map(|q| join(&[&app.tr("q_best"), &resolution(q.height), &size(q.size)]));
+        let mut list = vec![("best".to_string(), top.unwrap_or_else(|| app.tr("q_best")))];
         if let Some(info) = info {
             for v in &info.variants {
                 let format = join(&[&v.container, &v.vcodec]).replace("  ·  ", " ");

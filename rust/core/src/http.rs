@@ -128,6 +128,27 @@ impl Http {
         let category = category_for(&filename, "");
         FileInfo { final_url: url.into(), filename, category, ..FileInfo::default() }
     }
+
+    /// Yalnız boyut; öğrenilemezse 0. `inspect`ten farkı: HEAD boyutsuz yanıtlanırsa da sorulur.
+    pub async fn size(&self, store: &Storage, url: &str, headers: &Headers, timeout: Duration) -> i64 {
+        let mut headers = headers.clone();
+        for (method, probe) in [(Method::HEAD, false), (Method::GET, true)] {
+            if probe {
+                headers.insert("Range".into(), "bytes=0-0".into());
+            }
+            match self.request(store, method, url, &headers, timeout).await {
+                Ok((response, last)) if response.status().is_success() => {
+                    let size = FileInfo::read(&response, url, &last, probe).total_size;
+                    if size > 0 {
+                        return size;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => return 0, // sunucuya ulaşılamıyor
+            }
+        }
+        0
+    }
 }
 
 pub fn timeout_text(timeout: Duration) -> String {

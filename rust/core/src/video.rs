@@ -1,6 +1,6 @@
 //! Video siteleri ve akış manifestleri (HLS/DASH): yt-dlp ile indirme.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
@@ -17,6 +17,7 @@ use url::Url;
 
 use crate::errors::io_text;
 use crate::item::{Headers, Item, Status};
+use crate::measure;
 use crate::net;
 use crate::paths::{extname, numbered_name, same_path};
 use crate::queue::{Core, Entry};
@@ -25,6 +26,10 @@ use crate::ytdlp::{quiet_command, read_limited, Tree};
 const INFO_TTL: Duration = Duration::from_secs(600);
 /// Normal bir videonun bilgisi birkaç MB'tır; oynatma listesi ya da çok uzun yayın bunu aşabilir.
 const MAX_INFO: usize = 64 * 1024 * 1024;
+/// Ölçülen boyutun yt-dlp çıktısına eklendiği alan
+const MEASURED: &str = "ddm_size";
+/// Ses hep bu hızda MP3 yapılır: boyutu baştan bellidir
+const MP3_KBPS: f64 = 192.0;
 const STALL: Duration = Duration::from_secs(120);
 /// ffmpeg birleştirirken yt-dlp doğal olarak susar; büyük dosyada bu dakikalar sürer.
 const STALL_POSTPROCESS: Duration = Duration::from_secs(45 * 60);
@@ -106,11 +111,30 @@ fn clean_title(name: &str) -> String {
 
 // ---- Video bilgisi ----
 
+/// İnecek biçimler ve boyutları. Menüde gösterilen boyut da yt-dlp'den istenen biçim de buradan
+/// gelir: ikisi ayrı ayrı seçilince boyut inen dosyayı tutmuyordu.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    /// yt-dlp biçim kimlikleri: "137+140"
+    format: String,
+    /// Bayt; bilinmiyorsa 0
+    video: i64,
+    audio: i64,
+}
+
+impl Plan {
+    fn size(&self) -> i64 {
+        if self.video > 0 { self.video + self.audio } else { 0 }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Quality {
     pub height: i64,
-    /// Video + ses, bayt (tahmini olabilir)
+    /// Video + ses, bayt; bilinmiyorsa 0
     pub size: i64,
+    #[serde(skip)]
+    plan: Plan,
 }
 
 /// Aynı çözünürlüğün farklı biçimi (ör. küçük AV1 ve büyük H.264)
@@ -123,6 +147,8 @@ pub struct Variant {
     pub vcodec: String,
     pub has_audio: bool,
     pub size: i64,
+    #[serde(skip)]
+    plan: Plan,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -134,7 +160,10 @@ pub struct VideoInfo {
     pub heights: Vec<i64>,
     pub qualities: Vec<Quality>,
     pub variants: Vec<Variant>,
+    /// MP3'e çevrilmiş ses
     pub audio_size: i64,
+    #[serde(skip)]
+    audio: Plan,
 }
 
 type Shared = Arc<OnceCell<Arc<VideoInfo>>>;
@@ -206,7 +235,23 @@ impl Core {
                 Err(_) => {}
             }
         }
-        best.map(|j| summarize(&j)).ok_or(error)
+        let mut found = best.ok_or(error)?;
+        self.measure(&mut found).await;
+        Ok(summarize(&found))
+    }
+
+    /// Menüde gösterilecek biçimlerden boyutu bildirilmeyenleri ölçer.
+    async fn measure(&self, j: &mut Value) {
+        let info = summarize(j);
+        let plans = info.variants.iter().map(|v| &v.plan).chain(info.qualities.iter().map(|q| &q.plan)).chain([&info.audio]);
+        let wanted: HashSet<String> = plans.flat_map(|p| p.format.split('+')).map(String::from).collect();
+        let formats = j["formats"].as_array().into_iter().flatten().filter(|f| wanted.contains(text(f, "format_id"))).collect::<Vec<_>>();
+        let sizes = measure::sizes(&self.http, &self.store, &formats).await;
+        for f in j["formats"].as_array_mut().into_iter().flatten() {
+            if let Some(size) = sizes.get(text(f, "format_id")) {
+                f[MEASURED] = (*size).into();
+            }
+        }
     }
 
     async fn probe_once(&self, bin: &Path, url: &str, extra: &[String]) -> Result<Value, String> {
@@ -318,7 +363,7 @@ fn has_codec(f: &Value, key: &str) -> bool {
 }
 
 fn is_video_format(f: &Value) -> bool {
-    let audio_only = has_codec(f, "acodec") && !has_codec(f, "vcodec") && f["width"].is_null();
+    let audio_only = f["width"].is_null() && !has_codec(f, "vcodec") && (has_codec(f, "acodec") || text(f, "vcodec") == "none");
     downloadable(f) && height_of(f) > 0 && !audio_only
 }
 
@@ -350,17 +395,38 @@ fn container_name(f: &Value) -> String {
     }
 }
 
+/// Biçimin boyutu; güvenilir bir bilgi yoksa 0 (yanlış sayı göstermektense hiç göstermemek iyidir).
+fn size_of(f: &Value, duration: f64) -> i64 {
+    let number = |k: &str| f[k].as_f64().filter(|n| *n > 0.0);
+    let guess = number("tbr").map(|t| t * 125.0 * duration).filter(|n| *n > 0.0);
+    // yt-dlp boyut bilmiyorsa "bit hızı × süre" yazar. Parçalı yayınlarda bu hız tepe değeridir
+    let reported = number("filesize_approx").filter(|n| !measure::is_segmented(f) || guess.is_none_or(|g| (n / g - 1.0).abs() > 0.02));
+    let guess = guess.filter(|_| !measure::is_segmented(f));
+    number("filesize").or(number(MEASURED)).or(reported).or(guess).unwrap_or(0.0).round() as i64
+}
+
 /// yt-dlp'nin ham çıktısından kalite listesi. Biçimler kötüden iyiye sıralı gelir.
 pub fn summarize(j: &Value) -> VideoInfo {
     let duration = j["duration"].as_f64().unwrap_or(0.0);
-    let size = |f: &Value| -> i64 {
-        let number = |k: &str| f[k].as_f64().filter(|n| *n > 0.0);
-        number("filesize").or(number("filesize_approx")).or(number("tbr").map(|t| t * 125.0 * duration)).unwrap_or(0.0).round() as i64
-    };
+    let size = |f: &Value| size_of(f, duration);
+    // Aynı ailenin hangisi daha yüksek nitelikli: boyutu ölçülmemişse bit hızına bakılır
+    let weight = |f: &Value| ["filesize", "filesize_approx", "tbr"].iter().find_map(|k| f[*k].as_f64().filter(|n| *n > 0.0)).unwrap_or(0.0);
     let empty = vec![];
     let formats = j["formats"].as_array().unwrap_or(&empty);
-    let audio_size = formats.iter().rfind(|f| has_codec(f, "acodec") && !has_codec(f, "vcodec")).map(size).unwrap_or(0);
-    let total = |f: &Value| size(f) + if has_codec(f, "acodec") { 0 } else { audio_size };
+    // yt-dlp'de null "bilinmiyor", "none" ise "yok" demektir
+    let none = |f: &Value, key: &str| text(f, key) == "none";
+    let sounds: Vec<&Value> = formats.iter().filter(|f| downloadable(f) && none(f, "vcodec") && !none(f, "acodec")).collect();
+    let plan = |f: &Value| {
+        // Aynı kapsayıcının sesi: MP4 seçilince dosya gerçekten MP4 olur
+        let wanted = if text(f, "ext") == "webm" { "webm" } else { "m4a" };
+        let sound = sounds.iter().rfind(|s| text(s, "ext") == wanted).or(sounds.last()).filter(|_| none(f, "acodec"));
+        let id = text(f, "format_id");
+        Plan {
+            format: sound.map_or_else(|| id.into(), |s| format!("{id}+{}", text(s, "format_id"))),
+            video: size(f),
+            audio: sound.map_or(0, |s| size(s)),
+        }
+    };
 
     let mut videos: Vec<&Value> = formats.iter().filter(|f| is_video_format(f)).collect();
     let source = format!("{}{}{}", text(j, "extractor_key"), text(j, "extractor"), text(j, "webpage_url")).to_lowercase();
@@ -377,28 +443,30 @@ pub fn summarize(j: &Value) -> VideoInfo {
     let mut qualities = vec![];
     let mut variants: Vec<Variant> = vec![];
     for &height in &heights {
-        let same: Vec<&&Value> = videos.iter().filter(|f| height_of(f) == height).collect();
-        qualities.push(Quality { height, size: same.last().map(|f| total(f)).unwrap_or(0) });
+        let same: Vec<&Value> = videos.iter().filter(|f| height_of(f) == height).copied().collect();
+        // Bu yüksekliğin en iyisi; varsa her yerde oynayan MP4
+        if let Some(best) = same.iter().rfind(|f| text(f, "ext") == "mp4").or(same.last()) {
+            let plan = plan(best);
+            qualities.push(Quality { height, size: plan.size(), plan });
+        }
         // Her (kapsayıcı, codec) ailesinin en yükseği
         let mut families: Vec<((String, String), &Value)> = vec![];
         for f in same {
             let family = (container_name(f), codec_name(text(f, "vcodec")));
             match families.iter_mut().find(|(k, _)| *k == family) {
-                Some((_, best)) if size(f) > size(best) => *best = f,
+                Some((_, best)) if weight(f) > weight(best) => *best = f,
                 Some(_) => {}
                 None => families.push((family, f)),
             }
         }
-        variants.extend(families.into_iter().map(|((container, vcodec), f)| Variant {
-            height,
-            format_id: text(f, "format_id").into(),
-            container,
-            vcodec,
-            has_audio: has_codec(f, "acodec"),
-            size: total(f),
+        variants.extend(families.into_iter().map(|((container, vcodec), f)| {
+            let plan = plan(f);
+            let has_audio = has_codec(f, "acodec");
+            Variant { height, format_id: text(f, "format_id").into(), container, vcodec, has_audio, size: plan.size(), plan }
         }));
     }
     variants.sort_by(|a, b| b.height.cmp(&a.height).then(b.size.cmp(&a.size)));
+    let audio = sounds.last().map_or_else(Plan::default, |s| Plan { format: text(s, "format_id").into(), video: size(s), audio: 0 });
     VideoInfo {
         title: text(j, "title").into(),
         thumbnail: j["thumbnail"].as_str().map(String::from),
@@ -406,38 +474,41 @@ pub fn summarize(j: &Value) -> VideoInfo {
         heights,
         qualities,
         variants,
-        audio_size,
+        audio_size: if duration > 0.0 { (duration * MP3_KBPS * 125.0) as i64 } else { audio.size() },
+        audio,
     }
 }
 
 impl VideoInfo {
-    /// Seçilen kalitenin toplam (video + ses) boyutu; bilinmiyorsa 0.
-    fn planned_size(&self, quality: &str) -> i64 {
+    /// Seçilen kalitede inecek biçimler ve boyutları.
+    fn plan(&self, quality: &str) -> Plan {
         if quality == "audio" {
-            return self.audio_size;
+            return self.audio.clone();
         }
-        if let Some(v) = quality.strip_prefix("fmt:").and_then(|id| self.variants.iter().find(|v| v.format_id == id)) {
-            return v.size;
+        if let Some(id) = quality.strip_prefix("fmt:") {
+            return self.variants.iter().find(|v| v.format_id == id).map(|v| v.plan.clone()).unwrap_or_default();
         }
         let max = quality.parse::<i64>().unwrap_or(i64::MAX);
-        let sized = || self.qualities.iter().filter(|q| q.size > 0);
-        sized().find(|q| q.height <= max).or_else(|| sized().next()).map_or(0, |q| q.size)
+        self.qualities.iter().find(|q| q.height <= max).map(|q| q.plan.clone()).unwrap_or_default()
     }
 }
 
 // ---- İndirme ----
 
-/// yt-dlp biçim seçicisi. mp4 + m4a önceliklidir: dönüştürmeden temiz birleşir.
-fn format_selector(quality: &str, merge: bool) -> String {
+/// yt-dlp biçim seçicisi. Önce menüde gösterilen biçimler istenir; adres yeniden sorulduğunda
+/// değişmiş olabilirler, o zaman aynı kalitenin genel tarifi geçerlidir (mp4 + m4a öncelikli:
+/// dönüştürmeden temiz birleşir).
+fn format_selector(quality: &str, merge: bool, planned: &str) -> String {
     let safe = |id: &str| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-    match (quality, quality.strip_prefix("fmt:"), quality.parse::<u32>()) {
+    let general = match (quality, quality.strip_prefix("fmt:"), quality.parse::<u32>()) {
         ("audio", ..) => "ba/b".into(),
         (_, Some(id), _) if safe(id) => if merge { format!("{id}+ba/{id}") } else { id.into() },
         (_, _, Ok(h)) if merge => format!("bv*[height<={h}][ext=mp4]+ba[ext=m4a]/bv*[height<={h}]+ba/b[height<={h}]/b"),
         (_, _, Ok(h)) => format!("b[ext=mp4][height<={h}]/b[height<={h}]/b"),
         _ if merge => "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b".into(),
         _ => "b[ext=mp4]/b".into(),
-    }
+    };
+    if merge && planned.split('+').all(safe) { format!("{planned}/{general}") } else { general }
 }
 
 /// Çıktı şablonu. Kullanıcının verdiği ad aynen, bilinen başlık kalite etiketiyle kullanılır.
@@ -452,14 +523,40 @@ fn output_template(item: &Item, quality: &str) -> String {
 /// Bir yt-dlp çalışmasının çıktıdan izlenen durumu.
 #[derive(Default)]
 struct Watch {
-    planned: i64,
+    plan: Plan,
     /// Önceki akışların toplamı: önce video, sonra ses iner
     done: i64,
+    /// Kaçıncı akış (0: video)
+    streams: usize,
     stream: String,
     stream_total: i64,
     postprocess: bool,
     expired: u32,
     error: Option<String>,
+}
+
+impl Watch {
+    /// Bitince oluşacak toplam: inenler + süren akış + sırası gelmemiş ses.
+    fn total(&self) -> i64 {
+        let waiting = if self.streams == 0 { self.plan.audio } else { 0 };
+        self.done + self.stream_total + waiting
+    }
+
+    /// Süren akışın boyutu. yt-dlp parçalı yayında inenlere bakıp tahmin eder; bu tahmin başta oynaktır,
+    /// ilerledikçe kesinleşir: ağırlığı inen pay kadardır.
+    fn stream_size(&self, got: i64, exact: i64, guess: i64) -> i64 {
+        let planned = if self.streams == 0 { self.plan.video } else { self.plan.audio };
+        match (exact, guess) {
+            (1.., _) => exact,
+            (_, 1..) if planned > 0 => {
+                let share = (got as f64 / guess as f64).clamp(0.0, 1.0);
+                (guess as f64 * share + planned as f64 * (1.0 - share)) as i64
+            }
+            (_, 1..) => guess,
+            _ => planned,
+        }
+        .max(got)
+    }
 }
 
 enum End {
@@ -474,7 +571,7 @@ impl Core {
         let end = tokio::select! {
             _ = cancel.cancelled() => return,
             prepared = self.prepare_video(&entry, run) => match prepared {
-                Ok((bin, base, planned)) => self.download_video(&entry, run, &cancel, &bin, base, planned).await,
+                Ok((bin, base, plan)) => self.download_video(&entry, run, &cancel, &bin, base, plan).await,
                 Err(e) => End::Failed(e),
             },
         };
@@ -489,12 +586,12 @@ impl Core {
         }
     }
 
-    async fn prepare_video(&self, entry: &Arc<Entry>, run: u64) -> Result<(PathBuf, Vec<String>, i64), String> {
+    async fn prepare_video(&self, entry: &Arc<Entry>, run: u64) -> Result<(PathBuf, Vec<String>, Plan), String> {
         let bin = self.ytdlp().await?;
         let item = entry.item();
         let quality = item.quality.clone().unwrap_or_else(|| "best".into());
         let info = self.video_info(&item.url, item.referer.as_deref()).await.ok();
-        let planned = info.as_ref().map_or(0, |i| i.planned_size(&quality));
+        let plan = info.as_ref().map_or_else(Plan::default, |i| i.plan(&quality));
         {
             let mut st = entry.st.lock();
             if st.run != run {
@@ -505,15 +602,16 @@ impl Core {
                     st.item.filename = format!("{}{}", clean_title(&info.title), default_ext(&quality));
                 }
             }
-            // Toplam baştan gösterilir: yoksa ses akışı başlayınca boyut birden büyür
-            st.item.total_size = st.item.total_size.max(planned);
+            if plan.size() > 0 {
+                st.item.total_size = plan.size();
+            }
         }
         self.save();
         let item = entry.item();
         std::fs::create_dir_all(&item.save_dir).map_err(|e| format!("Could not create save directory: {}", io_text(&e)))?;
         let ffmpeg = self.ffmpeg_dir().await;
 
-        let mut args: Vec<String> = ["-f".into(), format_selector(&quality, ffmpeg.is_some()), "-o".into(), output_template(&item, &quality)].into();
+        let mut args: Vec<String> = ["-f".into(), format_selector(&quality, ffmpeg.is_some(), &plan.format), "-o".into(), output_template(&item, &quality)].into();
         args.extend(
             [
                 "--encoding", "utf-8", "--no-playlist", "--newline", "--no-color", "--continue", "--no-mtime",
@@ -542,18 +640,19 @@ impl Core {
         }
         if let Some(dir) = ffmpeg {
             if quality == "audio" {
-                args.extend(["-x", "--audio-format", "mp3"].map(String::from));
+                args.extend(["-x", "--audio-format", "mp3", "--audio-quality"].map(String::from));
+                args.push(format!("{MP3_KBPS}K"));
             }
             if !dir.as_os_str().is_empty() {
                 args.extend(["--ffmpeg-location".into(), dir.to_string_lossy().into_owned()]);
             }
         }
-        Ok((bin, args, planned))
+        Ok((bin, args, plan))
     }
 
-    async fn download_video(self: &Arc<Self>, entry: &Arc<Entry>, run: u64, cancel: &CancellationToken, bin: &Path, base: Vec<String>, planned: i64) -> End {
+    async fn download_video(self: &Arc<Self>, entry: &Arc<Entry>, run: u64, cancel: &CancellationToken, bin: &Path, base: Vec<String>, plan: Plan) -> End {
         let item = entry.item();
-        let first = self.launch_ytdlp(entry, run, cancel, bin, &base, planned).await;
+        let first = self.launch_ytdlp(entry, run, cancel, bin, &base, &plan).await;
         let End::Failed(error) = first else { return first };
         if is_youtube(&item.url) {
             // Seçilen biçim artık yoksa aynı yükseklikteki en iyisi
@@ -571,11 +670,11 @@ impl Core {
                 (_, Some(h)) => format!("bv*[height<={h}]+ba/b[height<={h}]/b"),
                 _ => "bv*+ba/b".into(),
             };
-            return self.launch_ytdlp(entry, run, cancel, bin, &args, planned).await;
+            return self.launch_ytdlp(entry, run, cancel, bin, &args, &Plan::default()).await;
         }
         if item.referer.is_some() && !cookie_args().is_empty() {
             // Oturuma bağlı sunucu olabilir: tarayıcı çerezleriyle bir kez daha
-            return match self.launch_ytdlp(entry, run, cancel, bin, &[cookie_args(), base].concat(), planned).await {
+            return match self.launch_ytdlp(entry, run, cancel, bin, &[cookie_args(), base].concat(), &plan).await {
                 End::Failed(second) if second.to_lowercase().contains("cookie") || second.to_lowercase().contains("decrypt") => End::Failed(error),
                 end => end,
             };
@@ -583,7 +682,7 @@ impl Core {
         End::Failed(error)
     }
 
-    async fn launch_ytdlp(self: &Arc<Self>, entry: &Arc<Entry>, run: u64, cancel: &CancellationToken, bin: &Path, args: &[String], planned: i64) -> End {
+    async fn launch_ytdlp(self: &Arc<Self>, entry: &Arc<Entry>, run: u64, cancel: &CancellationToken, bin: &Path, args: &[String], plan: &Plan) -> End {
         let url = entry.item().url;
         let config = match self.network_config(&url) {
             Ok(config) => config,
@@ -600,7 +699,7 @@ impl Core {
         tokio::spawn(read_lines(child.stdout.take().unwrap(), lines.clone()));
         tokio::spawn(read_lines(child.stderr.take().unwrap(), lines));
 
-        let mut watch = Watch { planned, ..Watch::default() };
+        let mut watch = Watch { plan: plan.clone(), ..Watch::default() };
         let early = loop {
             let patience = if watch.postprocess { STALL_POSTPROCESS } else { STALL };
             tokio::select! {
@@ -646,15 +745,12 @@ impl Core {
             let mut fields = progress.split('|').map(|f| f.trim().parse::<f64>().unwrap_or(0.0).max(0.0) as i64);
             let mut next = || fields.next().unwrap_or(0);
             let (got, exact, guess, speed, eta) = (next(), next(), next(), next(), next());
-            if exact.max(guess) > 0 {
-                watch.stream_total = if exact > 0 { exact } else { guess };
-            }
+            watch.stream_total = watch.stream_size(got, exact, guess);
             if watch.done + got > item.downloaded_bytes {
                 watch.expired = 0; // ilerliyor: bağlantı yaşıyor
             }
             item.downloaded_bytes = watch.done + got;
-            // Gösterilen boyut hiç küçülmez
-            item.total_size = (watch.done + watch.stream_total).max(watch.planned).max(item.total_size);
+            item.total_size = watch.total();
             item.speed = speed;
             item.eta = eta;
             if item.total_size > 0 {
@@ -679,8 +775,13 @@ impl Core {
                 item.status = Status::Downloading;
                 if !watch.stream.is_empty() && watch.stream != path {
                     watch.done += std::mem::take(&mut watch.stream_total);
+                    watch.streams += 1;
                 }
                 watch.stream = path.clone();
+                if existing.is_some() {
+                    // Önceki çalışmada inmiş akış: ilerleme satırı gelmez
+                    watch.stream_total = std::fs::metadata(&path).map_or(0, |m| m.len() as i64);
+                }
             }
             // Önceden var olan dosya sahiplenilmez: temizlikte silinmesin
             if existing.is_none() && !item.created_files.contains(&path) {
@@ -855,17 +956,52 @@ mod tests {
         ]});
         let info = summarize(&j);
         assert_eq!(info.heights, [1080, 360]);
-        assert_eq!(info.qualities, [Quality { height: 1080, size: 2100 }, Quality { height: 360, size: 700 }]);
+        assert_eq!(info.qualities.iter().map(|q| (q.height, q.size)).collect::<Vec<_>>(), [(1080, 2100), (360, 700)]);
         let ids: Vec<&str> = info.variants.iter().map(|v| v.format_id.as_str()).collect();
         assert_eq!(ids, ["137", "399", "18"]);
-        assert_eq!((info.planned_size("fmt:137"), info.planned_size("720"), info.planned_size("audio")), (5100, 700, 100));
+        let plan = |q: &str| (info.plan(q).format, info.plan(q).size());
+        assert_eq!([plan("fmt:137"), plan("720"), plan("best"), plan("audio")], [("137+140".into(), 5100), ("18".into(), 700), ("399+140".into(), 2100), ("140".into(), 100)]);
+        assert_eq!(info.audio_size, 240_000, "10 saniyelik 192 kbps MP3");
+    }
+
+    #[test]
+    fn sizes_are_real_or_absent() {
+        let f = |id: &str, h: i64, ext: &str, a: Value, extra: Value| {
+            let mut f = json!({"format_id": id, "height": h, "ext": ext, "vcodec": if h > 0 { "vp9" } else { "none" }, "acodec": a, "protocol": "m3u8_native", "url": id, "tbr": 800.0, "filesize_approx": 1_000_000});
+            f.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            f
+        };
+        let info = summarize(&json!({"duration": 10, "formats": [
+            f("ses", 0, "mp4", Value::Null, json!({"ddm_size": 50, "format_note": "English 720p"})),
+            f("tepe", 480, "mp4", "none".into(), json!({})),
+            f("ölçülen", 720, "mp4", "none".into(), json!({"ddm_size": 700})),
+            f("sesli", 1080, "mp4", Value::Null, json!({"ddm_size": 900})),
+            f("bildirilen", 1440, "webm", "opus".into(), json!({"filesize_approx": 3000})),
+        ]}));
+        let found: Vec<_> = info.qualities.iter().map(|q| (q.height, q.size, q.plan.format.as_str())).collect();
+        assert_eq!(found, [(1440, 3000, "bildirilen"), (1080, 900, "sesli"), (720, 750, "ölçülen+ses"), (480, 0, "tepe+ses")]);
+    }
+
+    #[test]
+    fn total_follows_the_download() {
+        let mut w = Watch { plan: Plan { format: String::new(), video: 1000, audio: 100 }, ..Watch::default() };
+        w.stream_total = w.stream_size(0, 0, 5000);
+        assert_eq!(w.total(), 1100, "başta ölçülen boyut geçerlidir");
+        w.stream_total = w.stream_size(400, 0, 800);
+        assert_eq!(w.total(), 900 + 100, "yarıda ikisinin ortası");
+        w.stream_total = w.stream_size(800, 800, 0);
+        assert_eq!(w.total(), 900, "kesin boyut gelince küçülebilir de");
+        (w.done, w.streams, w.stream_total) = (800, 1, 0);
+        w.stream_total = w.stream_size(10, 0, 0);
+        assert_eq!(w.total(), 900);
     }
 
     #[test]
     fn selectors() {
-        assert_eq!(format_selector("fmt:137", true), "137+ba/137");
-        assert_eq!(format_selector("fmt:1;rm", true), format_selector("best", true));
-        assert!(format_selector("720", false).starts_with("b[ext=mp4][height<=720]"));
+        assert_eq!(format_selector("fmt:137", true, ""), "137+ba/137");
+        assert_eq!(format_selector("fmt:137", true, "137+140"), "137+140/137+ba/137");
+        assert_eq!(format_selector("fmt:1;rm", true, "1;rm+2"), format_selector("best", true, ""));
+        assert!(format_selector("720", false, "22").starts_with("b[ext=mp4][height<=720]"));
         let item = |name: &str, custom| Item { filename: name.into(), save_dir: r"C:\v".into(), custom_filename: custom, ..Item::default() };
         assert_eq!(output_template(&item("%100 Doğal.mp4", true), "best"), r"C:\v\100 Doğal.%(ext)s");
         assert_eq!(output_template(&item("Kedi [720p].mp4", false), "720"), r"C:\v\Kedi [%(height)sp].%(ext)s");
