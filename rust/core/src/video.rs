@@ -1002,10 +1002,12 @@ mod tests {
         assert_eq!(format_selector("fmt:137", true, "137+140"), "137+140/137+ba/137");
         assert_eq!(format_selector("fmt:1;rm", true, "1;rm+2"), format_selector("best", true, ""));
         assert!(format_selector("720", false, "22").starts_with("b[ext=mp4][height<=720]"));
-        let item = |name: &str, custom| Item { filename: name.into(), save_dir: r"C:\v".into(), custom_filename: custom, ..Item::default() };
-        assert_eq!(output_template(&item("%100 Doğal.mp4", true), "best"), r"C:\v\100 Doğal.%(ext)s");
-        assert_eq!(output_template(&item("Kedi [720p].mp4", false), "720"), r"C:\v\Kedi [%(height)sp].%(ext)s");
-        assert_eq!(output_template(&item("YouTube.mp4", true), "audio"), r"C:\v\%(title)s.%(ext)s");
+        let sep = std::path::MAIN_SEPARATOR;
+        let dir = if cfg!(windows) { r"C:\v" } else { "/v" };
+        let item = |name: &str, custom| Item { filename: name.into(), save_dir: dir.into(), custom_filename: custom, ..Item::default() };
+        assert_eq!(output_template(&item("%100 Doğal.mp4", true), "best"), format!("{dir}{sep}100 Doğal.%(ext)s"));
+        assert_eq!(output_template(&item("Kedi [720p].mp4", false), "720"), format!("{dir}{sep}Kedi [%(height)sp].%(ext)s"));
+        assert_eq!(output_template(&item("YouTube.mp4", true), "audio"), format!("{dir}{sep}%(title)s.%(ext)s"));
     }
 
     #[test]
