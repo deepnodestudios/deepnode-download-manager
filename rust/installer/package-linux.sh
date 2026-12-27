@@ -52,6 +52,21 @@ cp "$ROOT/bin/yt-dlp" "$ROOT/bin/ffmpeg" "$APPDIR/usr/lib/deepnode-download-mana
 chmod 0755 "$APPDIR/usr/lib/deepnode-download-manager/bin/"*
 copy_extension "$APPDIR/usr/lib/deepnode-download-manager"
 
+# The window library opens these at run time, and a plain desktop may lack them. They are found
+# through the program's own search path: LD_LIBRARY_PATH would leak into zenity, xdg-open and others.
+LIBS="$APPDIR/usr/lib/deepnode-download-manager/lib"
+mkdir -p "$LIBS"
+for lib in libxkbcommon-x11.so.0 libxkbcommon.so.0 libxcb-xkb.so.1 libXcursor.so.1 libXi.so.6; do
+  found="$(ldconfig -p | awk -v name="$lib" '$1 == name && /x86-64/ { print $NF; exit }')"
+  if [[ -z "$found" ]]; then
+    echo "Missing library to bundle: $lib" >&2
+    exit 1
+  fi
+  cp -L "$found" "$LIBS/$lib"
+  patchelf --set-rpath '$ORIGIN' "$LIBS/$lib"
+done
+patchelf --set-rpath '$ORIGIN/../lib/deepnode-download-manager/lib' "$APPDIR/usr/bin/ddm"
+
 cp "$RUST/app/assets/icon.png" "$APPDIR/deepnode-download-manager.png"
 ln -sf deepnode-download-manager.png "$APPDIR/.DirIcon"
 
@@ -106,7 +121,7 @@ Section: net
 Priority: optional
 Architecture: amd64
 Maintainer: DeepNode Studios <deepnodestudios@gmail.com>
-Depends: libc6, libfontconfig1, libxkbcommon0
+Depends: libc6, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6
 Recommends: zenity | kdialog, libnotify-bin, xdg-utils
 Description: Fast, smart and organized multi-threaded download manager
  DeepNode Download Manager accelerates downloads with parallel segments,

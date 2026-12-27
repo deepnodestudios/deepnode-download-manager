@@ -11,13 +11,18 @@ on:
       release:
         description: 'Only test upgrading to this release (a draft works too), e.g. v2.0.0'
         default: ''
+      only:
+        description: 'Build only one system'
+        type: choice
+        default: all
+        options: [all, windows, linux, macos]
 
 permissions:
   contents: read
 
 jobs:
   build-windows:
-    if: ${{ !inputs.release }}
+    if: ${{ !inputs.release && (inputs.only || 'all') != 'linux' && inputs.only != 'macos' }}
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -94,7 +99,7 @@ jobs:
           if-no-files-found: error
 
   build-linux:
-    if: ${{ !inputs.release }}
+    if: ${{ !inputs.release && inputs.only != 'windows' && inputs.only != 'macos' }}
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
@@ -108,7 +113,7 @@ jobs:
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libdbus-1-dev squashfs-tools file
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libdbus-1-dev squashfs-tools file patchelf libxkbcommon-x11-0 libxcb-xkb1 libxcursor1 libxi6
 
       - name: Update Rust toolchain
         run: |
@@ -176,9 +181,11 @@ jobs:
             dist_rust/SHA256SUMS-linux-x86_64.txt
           if-no-files-found: error
 
+      # The build libraries are removed first: the packages must open on a plain desktop
       - name: Open both packages
         shell: bash
         run: |
+          sudo apt-get remove -y -qq libxkbcommon-x11-0 libxcb-xkb1 >/dev/null
           sudo apt-get install -y -qq xvfb >/dev/null
           Xvfb :9 -screen 0 1280x800x24 & sleep 2; export DISPLAY=:9
           check() {
@@ -190,7 +197,7 @@ jobs:
           sudo apt-get install -y ./dist_rust/*.deb >/dev/null; ddm & check deb
 
   build-macos:
-    if: ${{ !inputs.release }}
+    if: ${{ !inputs.release && inputs.only != 'windows' && inputs.only != 'linux' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
