@@ -176,6 +176,19 @@ jobs:
             dist_rust/SHA256SUMS-linux-x86_64.txt
           if-no-files-found: error
 
+      - name: Open both packages
+        shell: bash
+        run: |
+          sudo apt-get install -y -qq xvfb >/dev/null
+          Xvfb :9 -screen 0 1280x800x24 & sleep 2; export DISPLAY=:9
+          check() {
+            for i in $(seq 1 30); do curl -fs localhost:5000/api/handshake | grep deepnode && break; sleep 1; done
+            sleep 5; curl -fs localhost:5000/api/handshake | grep deepnode; echo " $1 opens"
+          }
+          dist_rust/*.AppImage --appimage-extract-and-run & check AppImage
+          pkill -x ddm; sleep 3
+          sudo apt-get install -y ./dist_rust/*.deb >/dev/null; ddm & check deb
+
   build-macos:
     if: ${{ !inputs.release }}
     runs-on: ${{ matrix.os }}
@@ -259,6 +272,15 @@ jobs:
             dist_rust/*.dmg
             dist_rust/SHA256SUMS-macos-${{ matrix.arch }}.txt
           if-no-files-found: error
+
+      - name: Open the app
+        shell: bash
+        run: |
+          hdiutil attach dist_rust/*.dmg -mountpoint /tmp/dmg
+          cp -R /tmp/dmg/*.app /Applications/; open "$(ls -d /Applications/DeepNode*.app)"
+          for i in $(seq 1 40); do curl -fs localhost:5000/api/handshake | grep deepnode && break; sleep 1; done
+          sleep 5; curl -fs localhost:5000/api/handshake | grep deepnode
+          screencapture -x /tmp/screen.png || true
 
   # Kullanıcılardaki gerçek 1.7.1'i kurup üstüne yeni sürümü kurar. Yayından önce imzalı taslağı
   # denemek için: gh workflow run build.yml -f release=v2.0.0

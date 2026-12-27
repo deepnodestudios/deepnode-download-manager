@@ -127,6 +127,18 @@ fn hash_in_sums(sums: &str, name: &str) -> Option<String> {
     })
 }
 
+/// Sürüm notlarında bu dosyanın adıyla yazılmış özet ("sha256: … ad.dmg"). Notlarda başka bir sistemin
+/// dosyasının özeti de bulunabilir; o alınırsa indirilen dosya bozuk sanılır.
+fn hash_named(notes: &str, name: &str) -> Option<String> {
+    let lines = notes.lines().filter_map(|line| line.split_whitespace().find(|word| is_hash(word)).and_then(|h| line.find(h)).map(|at| &line[at..]));
+    lines.filter_map(|line| hash_in_sums(line, name)).next()
+}
+
+/// Notlardaki özet. Eski sürümlerin notlarında dosya adı yazmayabilir: o zamanlar yalnız Windows vardı.
+fn hash_for(notes: &str, name: &str) -> Option<String> {
+    hash_named(notes, name).or_else(|| if cfg!(windows) { hash_in_notes(notes) } else { None })
+}
+
 fn is_hash(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -167,6 +179,10 @@ impl Core {
                 let text = self.fetch_text(FALLBACK, 6).await.map_err(|_| "Could not reach the update server")?;
                 let data: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
                 let field = |k: &str| data[k].as_str().unwrap_or("").to_string();
+                // Yedek bilgi Windows'un kurulum dosyasını gösterir; öteki sistemlerde işe yaramaz
+                if !is_supported_ext(&filename_from_url(&field("downloadUrl"))) {
+                    return Err("Could not reach the update server".into());
+                }
                 UpdateInfo {
                     latest: field("version"),
                     download_url: field("downloadUrl"),
@@ -189,14 +205,16 @@ impl Core {
             .filter_map(|a| Some((a["name"].as_str()?, a["browser_download_url"].as_str()?)))
             .collect();
         let installer = pick_asset(&assets);
-        let mut sha256 = hash_in_notes(&notes);
-        if let (None, Some((name, _))) = (&sha256, installer) {
+        // Önce dosyanın kendi adıyla yazılmış özeti: her sistemin SHA256SUMS dosyası ayrıdır
+        let mut sha256 = None;
+        if let Some((name, _)) = installer {
             for (_, url) in assets.iter().filter(|(n, u)| n.to_uppercase().starts_with("SHA256SUMS") && is_update_source(u)) {
                 if let Some(found) = self.fetch_text(url, 5).await.ok().and_then(|t| hash_in_sums(&t, name)) {
                     sha256 = Some(found);
                     break;
                 }
             }
+            sha256 = sha256.or_else(|| hash_for(&notes, name));
         }
         Ok(UpdateInfo {
             latest: data["tag_name"].as_str().unwrap_or("").trim_start_matches('v').into(),
@@ -342,6 +360,18 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2.1.0'ın notlarında yalnız Windows'un özeti vardı; Mac ve Linux onu kendininki sanıyordu.
+    #[test]
+    fn notes_hash_belongs_to_the_named_file() {
+        let (exe, dmg) = ("a".repeat(64), "b".repeat(64));
+        let notes = format!("Yenilikler\n\nsha256: {exe}  DeepNode Download Manager Setup 2.1.0.exe\n");
+        assert_eq!(hash_named(&notes, "DeepNode.Download.Manager.Setup.2.1.0.exe"), Some(exe.clone()));
+        assert_eq!(hash_named(&notes, "DeepNode-Download-Manager-2.1.0-macos-arm64.dmg"), None);
+        let both = format!("{notes}{dmg}  DeepNode-Download-Manager-2.1.0-macos-arm64.dmg");
+        assert_eq!(hash_named(&both, "DeepNode-Download-Manager-2.1.0-macos-arm64.dmg"), Some(dmg));
+        assert_eq!(hash_for(&format!("SHA-256: {exe}"), "x.exe").is_some(), cfg!(windows));
+    }
 
     #[test]
     fn versions_and_hashes() {
