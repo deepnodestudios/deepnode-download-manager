@@ -208,9 +208,7 @@ pub fn run(core: Arc<Core>, instance: Instance, args: Vec<String>) -> Result<(),
             }
             #[cfg(not(windows))]
             {
-                attributes
-                    .with_theme(Some(current_theme()))
-                    .with_drag_and_drop(true)
+                attributes.with_theme(Some(current_theme()))
             }
         })
         .select()?;
