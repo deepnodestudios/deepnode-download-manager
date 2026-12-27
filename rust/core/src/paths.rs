@@ -131,9 +131,16 @@ pub fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// Windows yolları büyük/küçük harf ayırt etmez.
+/// Windows ve macOS yolları büyük/küçük harf ayırt etmez; Linux ayırt eder.
 pub fn same_path(a: &Path, b: &Path) -> bool {
-    normalize(a).to_string_lossy().to_lowercase() == normalize(b).to_string_lossy().to_lowercase()
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        normalize(a).to_string_lossy().to_lowercase() == normalize(b).to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        normalize(a) == normalize(b)
+    }
 }
 
 pub fn is_inside(dir: &Path, target: &Path) -> bool {
@@ -198,8 +205,17 @@ mod tests {
 
     #[test]
     fn inside() {
-        assert!(is_inside(Path::new(r"C:\a"), Path::new(r"C:\a\b.exe")));
-        assert!(!is_inside(Path::new(r"C:\a"), Path::new(r"C:\a\..\b.exe")));
-        assert!(!is_inside(Path::new(r"C:\a"), Path::new(r"C:\ab\c.exe")));
+        #[cfg(windows)]
+        {
+            assert!(is_inside(Path::new(r"C:\a"), Path::new(r"C:\a\b.exe")));
+            assert!(!is_inside(Path::new(r"C:\a"), Path::new(r"C:\a\..\b.exe")));
+            assert!(!is_inside(Path::new(r"C:\a"), Path::new(r"C:\ab\c.exe")));
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(is_inside(Path::new("/a"), Path::new("/a/b.exe")));
+            assert!(!is_inside(Path::new("/a"), Path::new("/a/../b.exe")));
+            assert!(!is_inside(Path::new("/a"), Path::new("/ab/c.exe")));
+        }
     }
 }

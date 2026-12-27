@@ -131,6 +131,8 @@ impl App {
         }));
 
         let pages = self.window.global::<Pages>();
+        pages.set_path_sep(std::path::MAIN_SEPARATOR_STR.into());
+        pages.set_default_scanner(if cfg!(windows) { "Windows Defender" } else { "clamscan" }.into());
         let codes = ["auto"].into_iter().chain(texts::LANGUAGES.iter().map(|(c, _)| *c)).collect::<Vec<_>>().join(",");
         pages.set_language_codes(codes.into());
         pages.on_open_store(|browser| {

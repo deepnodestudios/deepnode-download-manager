@@ -4,42 +4,13 @@
 //! saydam bir pencere doldurulur. DeepNode Copy'deki `taskbar.rs` modülünden uyarlandı.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use ddm_core::item::{Item, Status};
-use windows::core::{w, Result, HSTRING};
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
-use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
-    BLENDFUNCTION, DIB_RGB_COLORS,
-};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement, IUIAutomationTreeWalker, TreeScope_Descendants,
-    UIA_AutomationIdPropertyId, UIA_ImageControlTypeId,
-};
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW, GetAncestor, GetWindow, PeekMessageW, SetWindowPos, ShowWindow,
-    UpdateLayeredWindow, WindowFromPoint, GA_ROOT, GW_HWNDPREV, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
-};
-
-/// Uygulama simgesinin 64 x 64 saydamlığı: renk simgenin arkasında kalır.
-const LOGO: u32 = 64;
-static LOGO_ALPHA: LazyLock<Vec<u8>> = LazyLock::new(|| {
-    let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("simge geçerli");
-    icon.resize_exact(LOGO, LOGO, image::imageops::FilterType::Triangle).to_rgba8().pixels().map(|p| p.0[3]).collect()
-});
 
 const GREEN: [u8; 3] = [0, 215, 75];
 const YELLOW: [u8; 3] = [255, 190, 0];
 const RED: [u8; 3] = [255, 50, 50];
-const OPACITY: f32 = 0.45;
 
 const GLOW_CYCLE: Duration = Duration::from_millis(1500);
 /// Işığın iki yana yayılması, kutunun genişliğine oranla.
@@ -119,28 +90,79 @@ impl Batch {
     }
 }
 
-/// Çizimi kendi iş parçacığında yapar: görev çubuğuna sorulan yerler arayüzü bekletmez.
-pub struct Taskbar {
-    changes: Sender<(Option<Fill>, Vec<isize>)>,
-    last: (Option<Fill>, Vec<isize>),
+#[allow(dead_code)]
+fn glow(elapsed: Duration) -> Fill {
+    let cycle = (elapsed.as_secs_f32() / GLOW_CYCLE.as_secs_f32()).fract();
+    Fill::Glow { center: cycle * (1.0 + 2.0 * GLOW_REACH) - GLOW_REACH }
 }
 
+#[cfg(not(windows))]
+pub struct Taskbar;
+
+#[cfg(not(windows))]
 impl Taskbar {
-    pub fn new(app_id: HSTRING) -> Self {
-        let (changes, received) = channel();
-        std::thread::spawn(move || run(&received, &app_id));
-        Self { changes, last: (None, vec![]) }
+    pub fn new(_app_id: String) -> Self {
+        Self
+    }
+    pub fn show(&mut self, _fill: Option<Fill>, _windows: Vec<isize>) {}
+}
+
+#[cfg(windows)]
+mod platform {
+    use super::*;
+    use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+    use std::sync::LazyLock;
+    use windows::core::{w, Result, HSTRING};
+    use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
+        BLENDFUNCTION, DIB_RGB_COLORS,
+    };
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationCondition, IUIAutomationElement, IUIAutomationTreeWalker, TreeScope_Descendants,
+        UIA_AutomationIdPropertyId, UIA_ImageControlTypeId,
+    };
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, FindWindowExW, GetAncestor, GetWindow, PeekMessageW, SetWindowPos, ShowWindow,
+        UpdateLayeredWindow, WindowFromPoint, GA_ROOT, GW_HWNDPREV, HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE,
+        SW_SHOWNOACTIVATE, ULW_ALPHA, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    };
+
+    /// Uygulama simgesinin 64 x 64 saydamlığı: renk simgenin arkasında kalır.
+    const LOGO: u32 = 64;
+    static LOGO_ALPHA: LazyLock<Vec<u8>> = LazyLock::new(|| {
+        let icon = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("simge geçerli");
+        icon.resize_exact(LOGO, LOGO, image::imageops::FilterType::Triangle).to_rgba8().pixels().map(|p| p.0[3]).collect()
+    });
+    const OPACITY: f32 = 0.45;
+
+    /// Çizimi kendi iş parçacığında yapar: görev çubuğuna sorulan yerler arayüzü bekletmez.
+    pub struct Taskbar {
+        changes: Sender<(Option<Fill>, Vec<isize>)>,
+        last: (Option<Fill>, Vec<isize>),
     }
 
-    /// `windows`: görev çubuğunda düğmesi olan pencerelerimiz.
-    pub fn show(&mut self, fill: Option<Fill>, windows: Vec<isize>) {
-        let next = (fill, windows);
-        if self.last != next {
-            let _ = self.changes.send(next.clone());
-            self.last = next;
+    impl Taskbar {
+        pub fn new(app_id: String) -> Self {
+            let app_id = HSTRING::from(app_id);
+            let (changes, received) = channel();
+            std::thread::spawn(move || run(&received, &app_id));
+            Self { changes, last: (None, vec![]) }
+        }
+
+        /// `windows`: görev çubuğunda düğmesi olan pencerelerimiz.
+        pub fn show(&mut self, fill: Option<Fill>, windows: Vec<isize>) {
+            let next = (fill, windows);
+            if self.last != next {
+                let _ = self.changes.send(next.clone());
+                self.last = next;
+            }
         }
     }
-}
 
 fn run(changes: &Receiver<(Option<Fill>, Vec<isize>)>, app_id: &HSTRING) {
     let mut progress = match unsafe { Progress::new(app_id) } {
@@ -177,11 +199,6 @@ fn run(changes: &Receiver<(Option<Fill>, Vec<isize>)>, app_id: &HSTRING) {
         });
         unsafe { progress.show(fill, &current.1) };
     }
-}
-
-fn glow(elapsed: Duration) -> Fill {
-    let cycle = (elapsed.as_secs_f32() / GLOW_CYCLE.as_secs_f32()).fract();
-    Fill::Glow { center: cycle * (1.0 + 2.0 * GLOW_REACH) - GLOW_REACH }
 }
 
 struct Progress {
@@ -289,11 +306,11 @@ unsafe fn drawn_taskbars() -> Vec<isize> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Look {
-    area: RECT,
-    icon: Option<RECT>,
-    radius: f32,
-    fill: Fill,
+pub(super) struct Look {
+    pub(super) area: RECT,
+    pub(super) icon: Option<RECT>,
+    pub(super) radius: f32,
+    pub(super) fill: Fill,
 }
 
 /// Bir görev çubuğunda simgemizin kutusu.
@@ -459,7 +476,7 @@ unsafe fn is_above(window: HWND, other: HWND) -> bool {
 }
 
 /// Windows 11'in çizdiği kutu, fareye tepki veren düğmeden küçüktür.
-fn visible_part(button: RECT, scale: f32) -> RECT {
+pub(super) fn visible_part(button: RECT, scale: f32) -> RECT {
     let (x, y) = (2.0 * scale, 4.0 * scale);
     RECT {
         left: (button.left as f32 + x).round() as i32,
@@ -471,7 +488,7 @@ fn visible_part(button: RECT, scale: f32) -> RECT {
 
 /// Renk simgenin arkasındadır: simgenin olduğu yer saydam kalır. Piksel başına mavi, yeşil,
 /// kırmızı ve opaklık; renkler opaklıkla çarpılmış halde.
-fn paint(look: &Look, width: i32, height: i32) -> Vec<u8> {
+pub(super) fn paint(look: &Look, width: i32, height: i32) -> Vec<u8> {
     let color = match look.fill {
         Fill::Part { color, .. } => color,
         Fill::Glow { .. } => GREEN,
@@ -518,6 +535,10 @@ fn icon_at(icon: RECT, x: i32, y: i32) -> f32 {
     }
     sum / 4.0
 }
+}
+
+#[cfg(windows)]
+pub use platform::Taskbar;
 
 #[cfg(test)]
 mod tests {
@@ -576,8 +597,11 @@ mod tests {
     }
 
     /// %125 ölçekli ekranda ölçülen kutu: düğme 1334,1380 55x60, simge ortasında 30x30.
+    #[cfg(windows)]
     #[test]
     fn colour_fills_the_box_but_not_the_icon() {
+        use platform::{paint, visible_part, Look};
+        use windows::Win32::Foundation::RECT;
         let button = RECT { left: 1334, top: 1380, right: 1389, bottom: 1440 };
         let area = visible_part(button, 1.25);
         assert_eq!(area, RECT { left: 1337, top: 1385, right: 1387, bottom: 1435 });

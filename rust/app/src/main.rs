@@ -26,16 +26,41 @@ slint::include_modules!();
 
 const SENTRY_DSN: &str = "https://0539cc69af07f295b1a95145be9fab8a@o4512196697128960.ingest.de.sentry.io/4512196703420496";
 
-/// Pencerenin Windows tutamacı; henüz gösterilmediyse 0.
+/// Pencerenin Windows tutamacı; henüz gösterilmediyse ya da başka işletim sistemindeyse 0.
 pub fn handle_of(window: &impl ComponentHandle) -> isize {
-    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    window
-        .window()
-        .with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
-            Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
-            _ => 0,
-        })
-        .unwrap_or(0)
+    #[cfg(windows)]
+    {
+        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        window
+            .window()
+            .with_winit_window(|w| match w.window_handle().map(|h| h.as_raw()) {
+                Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+                _ => 0,
+            })
+            .unwrap_or(0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        0
+    }
+}
+
+pub fn bring_to_front(window: &impl ComponentHandle) {
+    #[cfg(windows)]
+    win::bring_to_front(handle_of(window));
+    #[cfg(not(windows))]
+    window.window().with_winit_window(|w| {
+        w.set_minimized(false);
+        w.focus_window();
+    });
+}
+
+pub fn focus_window(window: &impl ComponentHandle) {
+    #[cfg(windows)]
+    win::focus(handle_of(window));
+    #[cfg(not(windows))]
+    window.window().with_winit_window(|w| w.focus_window());
 }
 
 /// `~/.deepnode/ddm.log`: sorun bildirirken bakılacak kısa günlük.
@@ -128,15 +153,32 @@ fn start_reports(core: &std::sync::Arc<Core>) -> Option<sentry::ClientInitGuard>
     Some(guard)
 }
 
+fn resource_dir(name: &str) -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        let beside = exe.with_file_name(name);
+        if beside.exists() {
+            return beside;
+        }
+        if let Some(dir) = exe.parent() {
+            let mac = dir.join("../Resources").join(name);
+            if mac.exists() {
+                return mac;
+            }
+            let linux = dir.join("../lib/deepnode-download-manager").join(name);
+            if linux.exists() {
+                return linux;
+            }
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(name)
+}
+
 fn bin_dir() -> PathBuf {
-    let beside = std::env::current_exe().unwrap_or_default().with_file_name("bin");
-    // Geliştirme: depodaki bin/
-    if beside.exists() { beside } else { Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bin") }
+    resource_dir("bin")
 }
 
 fn extension_version() -> String {
-    let beside = std::env::current_exe().unwrap_or_default().with_file_name("browser-extension");
-    let dir = if beside.exists() { beside } else { Path::new(env!("CARGO_MANIFEST_DIR")).join("../../browser-extension") };
+    let dir = resource_dir("browser-extension");
     let manifest = std::fs::read(dir.join("manifest.json")).unwrap_or_default();
     serde_json::from_slice::<serde_json::Value>(&manifest).ok().and_then(|m| m["version"].as_str().map(String::from)).unwrap_or_default()
 }
@@ -224,7 +266,7 @@ mod tests {
         for private in ["ayse", "Gizli", "ornek.test", "imza", "film.mp4"] {
             assert!(!sent.contains(private), "{private} gönderildi: {sent}");
         }
-        let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
+        let computer = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
         assert!(computer.is_empty() || !sent.to_lowercase().contains(&computer.to_lowercase()), "bilgisayarın adı gönderildi");
 
         allowed.store(false, Ordering::Relaxed);

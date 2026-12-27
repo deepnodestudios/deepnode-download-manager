@@ -1,11 +1,11 @@
 <div align="center">
   <img src="https://deepnodestudios.net/DDM/assets/deepnode-app-icon.png" width="96" alt="DeepNode Download Manager">
   <h1>DeepNode Download Manager</h1>
-  <p><strong>Windows için hızlı, akıllı ve çok kanallı açık kaynak indirme yöneticisi.</strong></p>
+  <p><strong>Windows, macOS ve Linux için hızlı, akıllı ve çok kanallı açık kaynak indirme yöneticisi.</strong></p>
   <p><a href="README.md">English</a> · <a href="README.tr.md"><strong>Türkçe</strong></a></p>
   <p>
     <a href="https://github.com/deepnodestudios/deepnode-download-manager/releases/latest"><img src="https://img.shields.io/github/v/release/deepnodestudios/deepnode-download-manager?label=s%C3%BCr%C3%BCm" alt="Sürüm"></a>
-    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20(64--bit)-2979FF" alt="Platform">
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2979FF" alt="Platform">
     <a href="https://deepnodestudios.net/DDM/"><img src="https://img.shields.io/badge/site-deepnodestudios.net%2FDDM-2DE1C2" alt="Web sitesi"></a>
     <img src="https://img.shields.io/badge/reklam%20%2F%20izleyici-yok-success" alt="Reklam ve izleyici yok">
   </p>
@@ -35,11 +35,13 @@
 
 ## İndirme
 
-En güncel kurulum dosyasını [**GitHub Releases**](https://github.com/deepnodestudios/deepnode-download-manager/releases/latest) sayfasından veya ürün sayfasından indirin: **[deepnodestudios.net/DDM](https://deepnodestudios.net/DDM/)**
+En güncel sürümü [**GitHub Releases**](https://github.com/deepnodestudios/deepnode-download-manager/releases/latest) sayfasından veya ürün sayfasından indirin: **[deepnodestudios.net/DDM](https://deepnodestudios.net/DDM/)**
 
-- Windows 10/11 (64-bit) · ~59 MB kurulum dosyası
-- `yt-dlp` ve `ffmpeg` kurulumun içindedir; ayrıca bir şey kurmanız gerekmez.
-- Kurulu sürümler kendini günceller; 1.x'ten 2.0'a geçiş de böyledir.
+- **Windows 10/11 (64-bit):** NSIS kurulum dosyası (`*Setup*.exe`, ~59 MB). Kurulu sürümler kendini günceller; 1.x'ten 2.0'a geçiş de böyledir.
+- **macOS (Apple Silicon ve Intel):** `.dmg` disk kalıbı (`*-macos-arm64.dmg` / `*-macos-x64.dmg`).
+  - *İlk açılış (imzasız sürüm):* Ücretli Apple Geliştirici sertifikasıyla imzalanmadığı için uygulamayı bir kez açıp uyarıyı kapatın, ardından **Sistem Ayarları → Gizlilik ve Güvenlik** bölümünden **Yine de Aç** düğmesine tıklayın (veya Terminal'de: `xattr -dr com.apple.quarantine "/Applications/DeepNode Download Manager.app"`).
+- **Linux (x86_64):** Taşınabilir `.AppImage` veya Debian/Ubuntu `.deb` paketi.
+- `yt-dlp` ve `ffmpeg` tüm paketlerin içindedir; ayrıca bir şey kurmanız gerekmez.
 
 ## Teknoloji Altyapısı
 
@@ -48,7 +50,7 @@ En güncel kurulum dosyasını [**GitHub Releases**](https://github.com/deepnode
 | İndirme motoru, kuyruk, yerel sunucu | Rust, tokio, reqwest (`rust/core`, `localhost:5000`) |
 | Arayüz | Rust, [Slint](https://slint.dev) (`rust/app`) |
 | Video | yt-dlp, ffmpeg |
-| Kurulum | NSIS (`rust/installer`) |
+| Kurulum | NSIS (Windows), DMG (macOS), AppImage ve deb (Linux) (`rust/installer`) |
 
 ## Kaynaktan Derleme
 
@@ -58,15 +60,22 @@ Gereksinimler: Windows'ta **Rust** araçları, [`bin/README.md`](bin/README.md) 
 cd rust
 cargo run -p ddm                          # geliştirme
 cargo test                                # testler
-pwsh installer/package.ps1 -NoSign        # kurulum dosyası → dist_rust/
+pwsh installer/package.ps1 -NoSign        # Windows kurulum dosyası → dist_rust/
+```
+
+Linux ve macOS için ([`bin/README.md`](bin/README.md) içindeki yardımcı araçları yerleştirdikten sonra):
+
+```bash
+bash rust/installer/package-linux.sh          # .AppImage + .deb → dist_rust/
+bash rust/installer/package-macos.sh arm64    # veya x64 → .dmg → dist_rust/
 ```
 
 ## Proje Yapısı
 
 ```
 ├── rust/core/          # İndirme motoru, kuyruk, zamanlayıcı, video, güncelleyici, yerel sunucu
-├── rust/app/           # Arayüz, Windows tümleşimi ve 14 dilin metinleri
-├── rust/installer/     # NSIS kurulumu
+├── rust/app/           # Arayüz, işletim sistemi tümleşimi ve 14 dilin metinleri
+├── rust/installer/     # Windows (NSIS), Linux (AppImage/deb) ve macOS (DMG) paketleme
 ├── browser-extension/  # Manifest V3 tarayıcı eklentisi (Chrome/Edge/Brave/Firefox)
 ├── bin/                # Pakete dahil yardımcı programlar
 └── electron/, backend/, frontend/   # Önceki sürüm (1.x)

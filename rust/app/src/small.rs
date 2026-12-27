@@ -373,7 +373,7 @@ fn present(window: &(impl ComponentHandle + 'static)) {
     let weak = window.as_weak();
     Timer::single_shot(Duration::from_millis(50), move || {
         if let Some(window) = weak.upgrade() {
-            win::bring_to_front(handle_of(&window));
+            crate::bring_to_front(&window);
         }
     });
 }

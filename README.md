@@ -1,11 +1,11 @@
 <div align="center">
   <img src="https://deepnodestudios.net/DDM/assets/deepnode-app-icon.png" width="96" alt="DeepNode Download Manager">
   <h1>DeepNode Download Manager</h1>
-  <p><strong>Fast, smart and organized multi-threaded download manager for Windows.</strong></p>
+  <p><strong>Fast, smart and organized multi-threaded download manager for Windows, macOS and Linux.</strong></p>
   <p><a href="README.md"><strong>English</strong></a> · <a href="README.tr.md">Türkçe</a></p>
   <p>
     <a href="https://github.com/deepnodestudios/deepnode-download-manager/releases/latest"><img src="https://img.shields.io/github/v/release/deepnodestudios/deepnode-download-manager?label=release" alt="Release"></a>
-    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20(64--bit)-2979FF" alt="Platform">
+    <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-2979FF" alt="Platform">
     <a href="https://deepnodestudios.net/DDM/"><img src="https://img.shields.io/badge/website-deepnodestudios.net%2FDDM-2DE1C2" alt="Website"></a>
     <img src="https://img.shields.io/badge/ads%20%2F%20trackers-none-success" alt="No ads or trackers">
   </p>
@@ -35,11 +35,13 @@
 
 ## Download
 
-Grab the latest NSIS installer from [**GitHub Releases**](https://github.com/deepnodestudios/deepnode-download-manager/releases/latest) or from the product page: **[deepnodestudios.net/DDM](https://deepnodestudios.net/DDM/)**
+Grab the latest release from [**GitHub Releases**](https://github.com/deepnodestudios/deepnode-download-manager/releases/latest) or from the product page: **[deepnodestudios.net/DDM](https://deepnodestudios.net/DDM/)**
 
-- Windows 10/11 (64-bit) · ~59 MB installer
-- `yt-dlp` and `ffmpeg` come with the installer; nothing else to set up.
-- Installed versions update themselves, including the move from 1.x to 2.0.
+- **Windows 10/11 (64-bit):** NSIS installer (`*Setup*.exe`, ~59 MB). Installed versions update themselves, including the move from 1.x to 2.0.
+- **macOS (Apple Silicon & Intel):** `.dmg` disk image (`*-macos-arm64.dmg` / `*-macos-x64.dmg`).
+  - *First launch (unsigned build):* Because this build is not notarized with a paid Apple Developer certificate, open it once, close the warning, and click **Open Anyway** in **System Settings → Privacy & Security** (or run `xattr -dr com.apple.quarantine "/Applications/DeepNode Download Manager.app"`).
+- **Linux (x86_64):** Portable `.AppImage` or Debian/Ubuntu `.deb` package.
+- `yt-dlp` and `ffmpeg` come bundled with every package; nothing else to set up.
 
 ## Tech Stack
 
@@ -48,7 +50,7 @@ Grab the latest NSIS installer from [**GitHub Releases**](https://github.com/dee
 | Download engine, queue, local server | Rust, tokio, reqwest (`rust/core`, `localhost:5000`) |
 | Interface | Rust, [Slint](https://slint.dev) (`rust/app`) |
 | Video | yt-dlp, ffmpeg |
-| Installer | NSIS (`rust/installer`) |
+| Installer | NSIS (Windows), DMG (macOS), AppImage & deb (Linux) (`rust/installer`) |
 
 ## Build from Source
 
@@ -61,12 +63,19 @@ cargo test                                # tests
 pwsh installer/package.ps1 -NoSign        # Windows installer in dist_rust/
 ```
 
+On Linux and macOS (after placing the helper binaries described in [`bin/README.md`](bin/README.md)):
+
+```bash
+bash rust/installer/package-linux.sh          # .AppImage + .deb in dist_rust/
+bash rust/installer/package-macos.sh arm64    # or x64 → .dmg in dist_rust/
+```
+
 ## Project Structure
 
 ```
 ├── rust/core/          # Download engine, queue, scheduler, video, updater, local server
-├── rust/app/           # Interface, Windows integration and texts in 14 languages
-├── rust/installer/     # NSIS installer
+├── rust/app/           # Interface, OS integration and texts in 14 languages
+├── rust/installer/     # Windows (NSIS), Linux (AppImage/deb) and macOS (DMG) packaging
 ├── browser-extension/  # Manifest V3 browser extension (Chrome/Edge/Brave/Firefox)
 ├── bin/                # Bundled helper binaries
 └── electron/, backend/, frontend/   # The previous version (1.x)

@@ -123,6 +123,8 @@ export global Pages {
     /// "on" | "old" | "off"
     in property <string> extension-state: "off";
     in property <string> extension-note;
+    in property <string> path-sep: "\\";
+    in property <string> default-scanner: "Windows Defender";
 }
 
 export component SettingsPage inherits Rectangle {
@@ -211,7 +213,7 @@ export component SettingsPage inherits Rectangle {
                         for category in ["Video", "Music", "Compressed", "Documents", "Programs", "Images", "General"]: FolderEntry {
                             title: T.t("cat_" + category);
                             key: "categoryDirs." + category;
-                            placeholder: Cfg.s("downloadDir") + "\\" + category;
+                            placeholder: Cfg.s("downloadDir") + Pages.path-sep + category;
                         }
                     }
 
@@ -253,7 +255,7 @@ export component SettingsPage inherits Rectangle {
                     if root.tab == 2: Group {
                         title: T.t("set_safety");
                         Switch { key: "virusScanEnabled"; text: T.t("scan_files"); note: T.t("scan_files_note"); }
-                        if Cfg.on("virusScanEnabled"): Entry { title: T.t("scanner_path"); key: "virusScannerPath"; placeholder: "Windows Defender"; }
+                        if Cfg.on("virusScanEnabled"): Entry { title: T.t("scanner_path"); key: "virusScannerPath"; placeholder: Pages.default-scanner; }
                         Switch { key: "autoUpdateYtDlp"; text: T.t("video_engine_update"); note: T.t("video_engine_update_note"); }
                     }
 

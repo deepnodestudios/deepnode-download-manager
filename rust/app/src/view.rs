@@ -23,7 +23,7 @@ use crate::menu::{Menu, MenuItem};
 use crate::texts::{self, join, speed, time_left};
 use crate::taskbar::{Batch, Taskbar};
 use crate::win;
-use crate::{handle_of, AddWindow, Column, CompleteWindow, CountdownWindow, Dialog, Fact, MainWindow, MenuWindow, NavItem, Panel, ProgressWindow, Row, Tray, T};
+use crate::{handle_of, AddWindow, Column, CompleteWindow, CountdownWindow, Dialog, Fact, Fonts, MainWindow, MenuWindow, NavItem, Panel, ProgressWindow, Row, Tray, T};
 
 const REFRESH: Duration = Duration::from_millis(200);
 /// Hız eğrisinde bir dakika
@@ -122,12 +122,15 @@ where
 pub fn dress<'a, W: Dress>(window: &'a W, app: &App)
 where
     T<'a>: Global<'a, W>,
+    Fonts<'a>: Global<'a, W>,
 {
     speak(window, app.lang());
+    Fonts::get(window).set_mono(texts::mono_font().into());
     window.set_look(app.dark.get(), app.rtl(), texts::font(app.lang()).into());
 }
 
 /// Pencerenin başlık çubuğu: içerikle aynı zemin, kenarlık ve yazı.
+#[cfg(windows)]
 struct Frame {
     theme: winit::window::Theme,
     back: winit::platform::windows::Color,
@@ -135,6 +138,7 @@ struct Frame {
     text: winit::platform::windows::Color,
 }
 
+#[cfg(windows)]
 fn frame() -> Frame {
     use winit::platform::windows::Color;
     // Renkler ui/look.slint içindeki `ground`, `line` ve `text` ile aynı
@@ -152,6 +156,15 @@ fn frame() -> Frame {
             border: Color::from_rgb(0xdf, 0xe5, 0xee),
             text: Color::from_rgb(0x14, 0x1c, 0x2a),
         }
+    }
+}
+
+#[cfg(not(windows))]
+fn current_theme() -> winit::window::Theme {
+    if DARK.load(Relaxed) {
+        winit::window::Theme::Dark
+    } else {
+        winit::window::Theme::Light
     }
 }
 
@@ -173,23 +186,32 @@ pub fn sync<M: Clone + PartialEq + 'static>(model: &VecModel<M>, new: Vec<M>) {
 }
 
 pub fn run(core: Arc<Core>, instance: Instance, args: Vec<String>) -> Result<(), slint::PlatformError> {
-    use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
     let settings = core.store.settings();
     DARK.store(is_dark(&settings.theme), Relaxed);
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
         .with_winit_window_attributes_hook(|attributes| {
-            let frame = frame();
-            attributes
-                .with_theme(Some(frame.theme))
-                .with_corner_preference(CornerPreference::Round)
-                .with_title_background_color(Some(frame.back))
-                .with_title_text_color(frame.text)
-                .with_border_color(Some(frame.border))
-                // Bırakılan bağlantıları `drop.rs` karşılar; winit yalnız dosya alır
-                .with_drag_and_drop(false)
-                .with_skip_taskbar(IS_MENU.load(Relaxed))
+            #[cfg(windows)]
+            {
+                use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+                let frame = frame();
+                attributes
+                    .with_theme(Some(frame.theme))
+                    .with_corner_preference(CornerPreference::Round)
+                    .with_title_background_color(Some(frame.back))
+                    .with_title_text_color(frame.text)
+                    .with_border_color(Some(frame.border))
+                    // Bırakılan bağlantıları `drop.rs` karşılar; winit yalnız dosya alır
+                    .with_drag_and_drop(false)
+                    .with_skip_taskbar(IS_MENU.load(Relaxed))
+            }
+            #[cfg(not(windows))]
+            {
+                attributes
+                    .with_theme(Some(current_theme()))
+                    .with_drag_and_drop(true)
+            }
         })
         .select()?;
     core.set_recycler(win::recycle);
@@ -405,6 +427,52 @@ impl App {
             }
             CloseRequestResponse::HideWindow
         });
+        #[cfg(not(windows))]
+        w.window().on_winit_window_event(|window, event| {
+            use slint::winit_030::EventResult;
+            use winit::event::{ElementState, MouseButton, WindowEvent};
+            match event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    window.with_winit_window(|winit_win| {
+                        let origin = winit_win.outer_position().unwrap_or_default();
+                        let area = winit_win
+                            .current_monitor()
+                            .map(|m| {
+                                let p = m.position();
+                                let s = m.size();
+                                (p.x, p.y, p.x + s.width as i32, p.y + s.height as i32)
+                            })
+                            .unwrap_or((0, 0, 1280, 800));
+                        win::record_cursor(
+                            origin.x + position.x.round() as i32,
+                            origin.y + position.y.round() as i32,
+                            area,
+                        );
+                    });
+                }
+                WindowEvent::MouseInput { button: MouseButton::Right, state, .. } => {
+                    win::record_right_button(*state == ElementState::Pressed);
+                }
+                WindowEvent::Focused(focused) => {
+                    win::record_focused(*focused);
+                }
+                WindowEvent::HoveredFile(_) => {
+                    on_ui(|app| app.window.set_dropping(true));
+                }
+                WindowEvent::HoveredFileCancelled => {
+                    on_ui(|app| app.window.set_dropping(false));
+                }
+                WindowEvent::DroppedFile(path) => {
+                    let urls = crate::drop::urls_in_file(&path.to_string_lossy());
+                    on_ui(move |app| {
+                        app.window.set_dropping(false);
+                        app.add_urls(urls, "no_link_dropped");
+                    });
+                }
+                _ => {}
+            }
+            EventResult::Propagate
+        });
     }
 
     // ---- Ayarların etkisi ----
@@ -429,22 +497,33 @@ impl App {
     }
 
     fn apply_theme(&self, dark: bool) {
-        use winit::platform::windows::WindowExtWindows;
         DARK.store(dark, Relaxed);
         self.dark.set(dark);
         win::dark_menus(dark);
         fn paint<'a, W: Dress>(window: &'a W, app: &App)
         where
             T<'a>: Global<'a, W>,
+            Fonts<'a>: Global<'a, W>,
         {
             dress(window, app);
-            let frame = frame();
-            window.window().with_winit_window(|w| {
-                w.set_theme(Some(frame.theme));
-                w.set_title_background_color(Some(frame.back));
-                w.set_title_text_color(frame.text);
-                w.set_border_color(Some(frame.border));
-            });
+            #[cfg(windows)]
+            {
+                use winit::platform::windows::WindowExtWindows;
+                let frame = frame();
+                window.window().with_winit_window(|w| {
+                    w.set_theme(Some(frame.theme));
+                    w.set_title_background_color(Some(frame.back));
+                    w.set_title_text_color(frame.text);
+                    w.set_border_color(Some(frame.border));
+                });
+            }
+            #[cfg(not(windows))]
+            {
+                let theme = current_theme();
+                window.window().with_winit_window(|w| {
+                    w.set_theme(Some(theme));
+                });
+            }
         }
         paint(&self.window, self);
         self.adds.borrow().iter().for_each(|a| paint(&a.window, self));
@@ -604,11 +683,11 @@ impl App {
     }
 
     fn watch_clipboard(self: &Rc<Self>) {
-        let version = win::clipboard_version();
-        if self.clipboard.replace(version) == version {
+        if !self.core.store.with_settings(|s| s.clipboard_watch && s.capture_enabled) {
             return;
         }
-        if !self.core.store.with_settings(|s| s.clipboard_watch && s.capture_enabled) {
+        let version = win::clipboard_version();
+        if self.clipboard.replace(version) == version {
             return;
         }
         let text = win::clipboard_text();
@@ -788,7 +867,7 @@ impl App {
         let window = self.window.as_weak();
         Timer::single_shot(Duration::from_millis(30), move || {
             if let Some(window) = window.upgrade() {
-                win::bring_to_front(handle_of(&window));
+                crate::bring_to_front(&window);
                 // Açık kutunun yazma alanı odağını kaybetmesin
                 if window.global::<Panel>().get_open() == Dialog::None {
                     window.invoke_focus_list();

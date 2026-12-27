@@ -22,7 +22,7 @@ import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BACKEND = path.join(__dirname, '..', 'target', process.env.DDM_PROFILE || 'debug', 'examples', 'headless.exe');
+const BACKEND = path.join(__dirname, '..', 'target', process.env.DDM_PROFILE || 'debug', 'examples', process.platform === 'win32' ? 'headless.exe' : 'headless');
 
 const ORIGIN_SRC = 5999;
 const SIZE = 4 * 1000 * 1000;

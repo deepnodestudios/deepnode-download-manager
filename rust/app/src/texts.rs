@@ -109,26 +109,59 @@ pub fn resolve(preference: &str, system: &str) -> &'static str {
 }
 
 pub fn font(lang: &str) -> &'static str {
-    match lang {
-        "ja" => "Yu Gothic UI",
-        "ko" => "Malgun Gothic",
-        "zh-CN" => "Microsoft YaHei UI",
-        "hi" => "Nirmala UI",
-        "ar" => "Segoe UI",
-        _ if modern() => "Segoe UI Variable Text",
-        _ => "Segoe UI",
+    #[cfg(windows)]
+    {
+        match lang {
+            "ja" => "Yu Gothic UI",
+            "ko" => "Malgun Gothic",
+            "zh-CN" => "Microsoft YaHei UI",
+            "hi" => "Nirmala UI",
+            "ar" => "Segoe UI",
+            _ if modern() => "Segoe UI Variable Text",
+            _ => "Segoe UI",
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lang;
+        ""
+    }
+}
+
+/// Sabit genişlikli yazı tipi.
+pub fn mono_font() -> &'static str {
+    #[cfg(windows)]
+    {
+        "Consolas"
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "Menlo"
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        "monospace"
     }
 }
 
 /// Büyük başlıkların yazı tipi.
 pub fn display_font(lang: &str) -> &'static str {
-    match font(lang) {
-        "Segoe UI Variable Text" => "Segoe UI Variable Display",
-        other => other,
+    #[cfg(windows)]
+    {
+        match font(lang) {
+            "Segoe UI Variable Text" => "Segoe UI Variable Display",
+            other => other,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lang;
+        ""
     }
 }
 
 /// Windows 11'in yeni yazı tipi.
+#[cfg(windows)]
 fn modern() -> bool {
     static FOUND: LazyLock<bool> = LazyLock::new(|| {
         let windows = std::env::var_os("windir").unwrap_or_else(|| r"C:\Windows".into());

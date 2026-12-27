@@ -93,6 +93,173 @@ jobs:
             dist_rust/SHA256SUMS.txt
           if-no-files-found: error
 
+  build-linux:
+    if: ${{ !inputs.release }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libdbus-1-dev squashfs-tools file
+
+      - name: Update Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - name: Download helper binaries (yt-dlp, ffmpeg) and appimagetool
+        shell: bash
+        run: |
+          set -euo pipefail
+          YTDLP_VERSION='2026.12.12'
+          YTDLP_SHA256='57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a'
+          FFMPEG_VERSION='b6.1.1'
+          FFMPEG_SHA256='bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa'
+          APPIMAGE_VERSION='1.9.1'
+          APPIMAGE_SHA256='ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0'
+
+          mkdir -p bin
+          curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_linux" -o bin/yt-dlp
+          echo "${YTDLP_SHA256}  bin/yt-dlp" | sha256sum -c -
+          chmod 0755 bin/yt-dlp
+
+          curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_VERSION}/ffmpeg-linux-x64.gz" -o "$RUNNER_TEMP/ffmpeg.gz"
+          echo "${FFMPEG_SHA256}  $RUNNER_TEMP/ffmpeg.gz" | sha256sum -c -
+          gunzip -c "$RUNNER_TEMP/ffmpeg.gz" > bin/ffmpeg
+          chmod 0755 bin/ffmpeg
+
+          curl -fsSL "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGE_VERSION}/appimagetool-x86_64.AppImage" -o "$RUNNER_TEMP/appimagetool"
+          echo "${APPIMAGE_SHA256}  $RUNNER_TEMP/appimagetool" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/appimagetool"
+          ls -lh bin
+
+      - name: Cache Rust build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: rust-linux-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Run tests
+        shell: bash
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          cargo test --locked
+          cargo build --locked -p ddm-core --example headless
+          node tests/smoke.mjs
+          node ../backend/test/extension-capture.mjs
+          node tests/extension-texts.mjs
+
+      - name: Build Linux packages (.AppImage and .deb)
+        shell: bash
+        env:
+          APPIMAGETOOL: ${{ runner.temp }}/appimagetool
+        run: bash ./rust/installer/package-linux.sh
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: deepnode-download-manager-linux-x86_64
+          path: |
+            dist_rust/*.AppImage
+            dist_rust/*.deb
+            dist_rust/SHA256SUMS-linux-x86_64.txt
+          if-no-files-found: error
+
+  build-macos:
+    if: ${{ !inputs.release }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+            ffmpeg_asset: ffmpeg-darwin-arm64.gz
+            ffmpeg_sha256: 8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa
+          - os: macos-15-intel
+            arch: x64
+            ffmpeg_asset: ffmpeg-darwin-x64.gz
+            ffmpeg_sha256: 929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Update Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      - name: Download helper binaries (yt-dlp, ffmpeg)
+        shell: bash
+        run: |
+          set -euo pipefail
+          YTDLP_VERSION='2026.12.12'
+          YTDLP_SHA256='1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619'
+          FFMPEG_VERSION='b6.1.1'
+          FFMPEG_ASSET='${{ matrix.ffmpeg_asset }}'
+          FFMPEG_SHA256='${{ matrix.ffmpeg_sha256 }}'
+
+          mkdir -p bin
+          curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp_macos" -o bin/yt-dlp
+          echo "${YTDLP_SHA256}  bin/yt-dlp" | shasum -a 256 -c -
+          chmod 0755 bin/yt-dlp
+
+          curl -fsSL "https://github.com/eugeneware/ffmpeg-static/releases/download/${FFMPEG_VERSION}/${FFMPEG_ASSET}" -o "$RUNNER_TEMP/ffmpeg.gz"
+          echo "${FFMPEG_SHA256}  $RUNNER_TEMP/ffmpeg.gz" | shasum -a 256 -c -
+          gunzip -c "$RUNNER_TEMP/ffmpeg.gz" > bin/ffmpeg
+          chmod 0755 bin/ffmpeg
+          ls -lh bin
+
+      - name: Cache Rust build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            rust/target
+          key: rust-macos-${{ matrix.arch }}-${{ hashFiles('rust/Cargo.lock') }}
+
+      - name: Run tests
+        shell: bash
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          cargo test --locked
+          cargo build --locked -p ddm-core --example headless
+          node tests/smoke.mjs
+          node ../backend/test/extension-capture.mjs
+          node tests/extension-texts.mjs
+
+      - name: Build macOS .dmg
+        shell: bash
+        run: bash ./rust/installer/package-macos.sh ${{ matrix.arch }}
+
+      - name: Upload macOS package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: deepnode-download-manager-macos-${{ matrix.arch }}
+          path: |
+            dist_rust/*.dmg
+            dist_rust/SHA256SUMS-macos-${{ matrix.arch }}.txt
+          if-no-files-found: error
+
   # Kullanıcılardaki gerçek 1.7.1'i kurup üstüne yeni sürümü kurar. Yayından önce imzalı taslağı
   # denemek için: gh workflow run build.yml -f release=v2.0.0
   upgrade-from-electron:

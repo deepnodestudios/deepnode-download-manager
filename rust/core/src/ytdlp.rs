@@ -11,10 +11,34 @@ use tokio::process::{Child, Command};
 use crate::errors::{io_text, request_text};
 use crate::queue::Core;
 
+#[cfg(windows)]
 const YTDLP: &str = "yt-dlp.exe";
+#[cfg(not(windows))]
+const YTDLP: &str = "yt-dlp";
+
+#[cfg(windows)]
 const FFMPEG: &str = "ffmpeg.exe";
+#[cfg(not(windows))]
+const FFMPEG: &str = "ffmpeg";
+
+#[cfg(windows)]
 const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+#[cfg(target_os = "macos")]
+const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos";
+#[cfg(all(unix, not(target_os = "macos")))]
+const YTDLP_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux";
+
+#[cfg(windows)]
 const FFMPEG_URL: &str = "https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip";
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const FFMPEG_URL: &str = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64.gz";
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+const FFMPEG_URL: &str = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-x64.gz";
+#[cfg(all(unix, not(target_os = "macos"), target_arch = "aarch64"))]
+const FFMPEG_URL: &str = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-arm64.gz";
+#[cfg(all(unix, not(target_os = "macos"), not(target_arch = "aarch64")))]
+const FFMPEG_URL: &str = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz";
+
 const MIN_BINARY: u64 = 1_000_000;
 /// Video siteleri sık değişir: bir aydan eski yt-dlp'de indirmeler bozulmaya başlar.
 const FRESH_DAYS: i64 = 30;
@@ -40,8 +64,23 @@ pub(crate) fn quiet_command(program: &Path) -> Command {
         .kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    #[cfg(unix)]
+    command.process_group(0);
     command
 }
+
+#[cfg(unix)]
+fn make_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o755);
+        let _ = std::fs::set_permissions(path, perms);
+    }
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &Path) {}
 
 fn is_binary(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.len() >= MIN_BINARY)
@@ -150,15 +189,18 @@ impl Core {
         if on_path(FFMPEG) {
             return Some(PathBuf::new());
         }
-        let zip = self.tools.data_dir.join("ffmpeg_dl.zip");
-        let result = match self.fetch_file(FFMPEG_URL, &zip).await {
+        #[cfg(windows)]
+        let archive_path = self.tools.data_dir.join("ffmpeg_dl.zip");
+        #[cfg(not(windows))]
+        let archive_path = self.tools.data_dir.join("ffmpeg_dl.gz");
+        let result = match self.fetch_file(FFMPEG_URL, &archive_path).await {
             Ok(()) => {
-                let (zip, to) = (zip.clone(), self.tools.data_dir.join(FFMPEG));
-                tokio::task::spawn_blocking(move || unpack(&zip, FFMPEG, &to)).await.map_err(|e| e.to_string()).and_then(|r| r)
+                let (archive_path, to) = (archive_path.clone(), self.tools.data_dir.join(FFMPEG));
+                tokio::task::spawn_blocking(move || unpack(&archive_path, FFMPEG, &to)).await.map_err(|e| e.to_string()).and_then(|r| r)
             }
             Err(e) => Err(e),
         };
-        let _ = std::fs::remove_file(&zip);
+        let _ = std::fs::remove_file(&archive_path);
         match result {
             Ok(()) => Some(self.tools.data_dir.clone()),
             Err(e) => {
@@ -195,7 +237,9 @@ impl Core {
                 return Err(format!("Truncated download ({got})"));
             }
             let _ = std::fs::remove_file(to);
-            std::fs::rename(&part, to).map_err(|e| io_text(&e))
+            std::fs::rename(&part, to).map_err(|e| io_text(&e))?;
+            make_executable(to);
+            Ok(())
         }
         .await;
         if result.is_err() {
@@ -205,6 +249,7 @@ impl Core {
     }
 }
 
+#[cfg(windows)]
 fn unpack(zip: &Path, name: &str, to: &Path) -> Result<(), String> {
     let text = |e: &dyn std::fmt::Display| e.to_string();
     let mut archive = zip::ZipArchive::new(std::fs::File::open(zip).map_err(|e| text(&e))?).map_err(|e| text(&e))?;
@@ -216,8 +261,21 @@ fn unpack(zip: &Path, name: &str, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(windows))]
+fn unpack(gz: &Path, _name: &str, to: &Path) -> Result<(), String> {
+    let text = |e: &dyn std::fmt::Display| e.to_string();
+    let file = std::fs::File::open(gz).map_err(|e| text(&e))?;
+    let mut decoder = flate2::read::GzDecoder::new(file);
+    let mut out = std::fs::File::create(to).map_err(|e| text(&e))?;
+    std::io::copy(&mut decoder, &mut out).map_err(|e| text(&e))?;
+    drop(out);
+    make_executable(to);
+    Ok(())
+}
+
 /// Bir süreç ve doğurdukları (yt-dlp → ffmpeg). Düşürülünce hepsi kapanır; uygulama çökse bile.
-pub(crate) struct Tree(#[cfg(windows)] windows::Win32::Foundation::HANDLE);
+#[cfg(windows)]
+pub(crate) struct Tree(windows::Win32::Foundation::HANDLE);
 
 #[cfg(windows)]
 unsafe impl Send for Tree {}
@@ -252,6 +310,27 @@ impl Drop for Tree {
     fn drop(&mut self) {
         unsafe {
             let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(crate) struct Tree(Option<i32>);
+
+#[cfg(unix)]
+impl Tree {
+    pub fn of(child: &Child) -> Result<Self, ()> {
+        Ok(Self(child.id().map(|id| id as i32)))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Tree {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.filter(|&id| id > 1) {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
         }
     }
 }

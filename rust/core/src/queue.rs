@@ -1174,11 +1174,13 @@ impl Core {
             return;
         };
         let mut command = ytdlp::quiet_command(&scanner);
-        if scanner.to_string_lossy().to_lowercase().contains("mpcmdrun") {
+        let scanner_lower = scanner.to_string_lossy().to_lowercase();
+        if scanner_lower.contains("mpcmdrun") {
             command.args(["-Scan", "-ScanType", "3", "-File"]);
         }
+        let threat_code = if scanner_lower.contains("clam") { 1 } else { 2 };
         match command.arg(file).status().await {
-            Ok(status) if status.code() == Some(2) => {
+            Ok(status) if status.code() == Some(threat_code) => {
                 entry.st.lock().item.virus_alert = true;
                 self.save();
                 self.emit(AppEvent::VirusFound { filename: item.filename });
@@ -1189,6 +1191,7 @@ impl Core {
     }
 }
 
+#[cfg(windows)]
 fn default_scanner() -> Option<PathBuf> {
     let fixed = PathBuf::from(r"C:\Program Files\Windows Defender\MpCmdRun.exe");
     if fixed.exists() {
@@ -1198,6 +1201,21 @@ fn default_scanner() -> Option<PathBuf> {
         std::fs::read_dir(r"C:\ProgramData\Microsoft\Windows Defender\Platform").ok()?.flatten().map(|e| e.path().join("MpCmdRun.exe")).collect();
     versions.sort();
     versions.into_iter().rev().find(|p| p.exists())
+}
+
+#[cfg(not(windows))]
+fn default_scanner() -> Option<PathBuf> {
+    for candidate in ["/usr/bin/clamscan", "/usr/local/bin/clamscan", "/opt/homebrew/bin/clamscan"] {
+        let path = PathBuf::from(candidate);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|dir| dir.join("clamscan"))
+        .find(|p| p.is_file())
 }
 
 /// Yarım indirmeden kalan parçalar. Kapanan yt-dlp ya da antivirüs dosyayı bir an daha kilitli

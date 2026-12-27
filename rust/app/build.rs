@@ -1,7 +1,8 @@
 fn main() {
     slint_build::compile("ui/main.slint").expect("arayüz derlenmeli");
     println!("cargo:rerun-if-changed=lang");
-    if std::env::var("CARGO_CFG_WINDOWS").is_ok() {
+    #[cfg(windows)]
+    {
         let mut resource = winresource::WindowsResource::new();
         resource
             .set_icon("assets/icon.ico")

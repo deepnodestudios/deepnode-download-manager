@@ -53,7 +53,7 @@ fn clean(text: &str) -> String {
     strip_paths(&LINK.replace_all(text, "<link>"))
 }
 
-/// Replaces every absolute Windows path (drive, UNC, `\\?\`) with a placeholder. File names may
+/// Replaces every absolute Windows or Unix user/system path with a placeholder. File names may
 /// contain spaces, so where the end is unclear too much is removed rather than too little.
 pub fn strip_paths(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
@@ -91,6 +91,14 @@ fn path_body(chars: &[char], i: usize) -> Option<usize> {
             return Some(i + slashes + 1);
         }
     }
+    if at(0) == '/' && (i == 0 || !matches!(chars[i - 1], ':' | '/')) {
+        let rest: String = chars[i..].iter().take(16).collect();
+        for prefix in ["/home/", "/Users/", "/var/folders/", "/tmp/", "/Volumes/", "/mnt/", "/media/"] {
+            if rest.starts_with(prefix) {
+                return Some(i + prefix.chars().count());
+            }
+        }
+    }
     None
 }
 
@@ -125,6 +133,14 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(strip_paths(&input), expected, "input: {input}");
         }
+    }
+
+    #[test]
+    fn unix_paths_are_scrubbed_without_breaking_urls() {
+        assert_eq!(strip_paths("cannot open /home/ayse/Gizli Belge.pdf"), "cannot open <path>");
+        assert_eq!(strip_paths("failed on '/Users/ayse/Gizli Belge.pdf': denied"), "failed on '<path>': denied");
+        assert_eq!(strip_paths("see https://example.com/home/file.zip"), "see https://example.com/home/file.zip");
+        assert_eq!(clean("GET https://example.com/home/file.zip failed at /tmp/foo bar.part"), "GET <link> failed at <path>");
     }
 
     #[test]

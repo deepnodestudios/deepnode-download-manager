@@ -10,7 +10,7 @@ use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccess
 use slint::{ComponentHandle, LogicalSize, Model, ModelRc, PhysicalPosition, SharedString, Timer, VecModel};
 
 use crate::view::{on_ui, sync, App, IS_MENU};
-use crate::{handle_of, win, MenuKind, MenuRow, MenuWindow};
+use crate::{win, MenuKind, MenuRow, MenuWindow};
 
 #[derive(Clone)]
 pub struct MenuItem {
@@ -128,7 +128,7 @@ impl App {
             let weak = window.as_weak();
             Timer::single_shot(Duration::from_millis(20), move || {
                 if let Some(window) = weak.upgrade() {
-                    win::focus(handle_of(&window));
+                    crate::focus_window(&window);
                 }
             });
         }

@@ -31,6 +31,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::drop::DRAGGING_OUT;
+use super::Ask;
 
 pub const APP_ID: PCWSTR = w!("com.deepnode.app");
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -38,13 +39,13 @@ const RUN_VALUE: PCWSTR = w!("DeepNode Download Manager");
 
 /// Görev çubuğundaki düğmenin kimliği. Kurulu olmayan (geliştirme) kopya kurulu olanla aynı
 /// düğmeyi paylaşmasın.
-pub fn app_id() -> HSTRING {
-    if installed() { HSTRING::from_wide(unsafe { APP_ID.as_wide() }) } else { HSTRING::from("com.deepnode.app.dev") }
+pub fn app_id() -> String {
+    if installed() { "com.deepnode.app".into() } else { "com.deepnode.app.dev".into() }
 }
 
 /// Pencerelerden önce çağrılır.
 pub fn identify() {
-    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&app_id()) };
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(app_id())) };
 }
 
 pub fn in_front(window: isize) -> bool {
@@ -217,12 +218,6 @@ pub fn reveal(path: PathBuf) {
     });
 }
 
-pub enum Ask {
-    Folder(String),
-    OpenList,
-    SaveList,
-}
-
 /// Windows'un dosya seçme penceresi; `done` seçilen yolla (ayrı iş parçacığında) çağrılır.
 pub fn ask_path(owner: isize, title: String, ask: Ask, done: impl FnOnce(String) + Send + 'static) {
     std::thread::spawn(move || {
@@ -266,11 +261,11 @@ unsafe fn path_dialog(owner: isize, title: &str, ask: &Ask) -> Result<String> {
 }
 
 /// Biten dosyayı başka bir pencereye (Gezgin, e-posta) sürükletir. Bırakılana dek döner.
-pub fn drag_file(window: isize, path: &Path) -> Result<()> {
+pub fn drag_file(window: isize, path: &Path) -> std::result::Result<(), String> {
     unsafe {
         let mut item = std::ptr::null_mut();
-        SHParseDisplayName(&HSTRING::from(path), None, &mut item, 0, None)?;
-        let result = (|| {
+        SHParseDisplayName(&HSTRING::from(path), None, &mut item, 0, None).map_err(|e| e.to_string())?;
+        let result = (|| -> Result<()> {
             let items: IShellItemArray = SHCreateShellItemArrayFromIDLists(&[item as *const _])?;
             let data: IDataObject = items.BindToHandler(None, &BHID_DataObject)?;
             DRAGGING_OUT.store(true, Relaxed);
@@ -279,7 +274,7 @@ pub fn drag_file(window: isize, path: &Path) -> Result<()> {
             dropped.map(|_| ())
         })();
         ILFree(Some(item));
-        result
+        result.map_err(|e| e.to_string())
     }
 }
 

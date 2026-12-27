@@ -25,8 +25,53 @@ const RELEASES: &str = "https://api.github.com/repos/deepnodestudios/deepnode-do
 const FALLBACK: &str = "https://deepnodestudios.net/DDM/updates/ddm-latest.json";
 
 static HASH_IN_NOTES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:sha-?256|checksum)[:\s=]+([a-f0-9]{64})|([a-f0-9]{64})\s+[*]?\S+\.exe").unwrap()
+    Regex::new(r"(?i)(?:sha-?256|checksum)[:\s=]+([a-f0-9]{64})|([a-f0-9]{64})\s+[*]?\S+\.(?:exe|dmg|appimage|deb)").unwrap()
 });
+
+#[cfg(windows)]
+const FALLBACK_NAME: &str = "DeepNodeSetup.exe";
+#[cfg(target_os = "macos")]
+const FALLBACK_NAME: &str = "DeepNode-Download-Manager.dmg";
+#[cfg(all(unix, not(target_os = "macos")))]
+const FALLBACK_NAME: &str = "DeepNode-Download-Manager.AppImage";
+
+fn is_supported_ext(name: &str) -> bool {
+    let ext = extname(name).to_lowercase();
+    #[cfg(windows)]
+    return ext == ".exe";
+    #[cfg(target_os = "macos")]
+    return ext == ".dmg";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return matches!(ext.as_str(), ".appimage" | ".deb");
+}
+
+fn pick_asset<'a>(assets: &'a [(&'a str, &'a str)]) -> Option<&'a (&'a str, &'a str)> {
+    #[cfg(windows)]
+    return assets.iter().find(|(name, _)| extname(name).eq_ignore_ascii_case(".exe"));
+
+    #[cfg(target_os = "macos")]
+    {
+        let exact = assets.iter().find(|(name, _)| {
+            let l = name.to_lowercase();
+            if !l.ends_with(".dmg") {
+                return false;
+            }
+            if cfg!(target_arch = "aarch64") {
+                l.contains("arm64") || l.contains("aarch64")
+            } else {
+                l.contains("x64") || l.contains("x86_64") || l.contains("intel")
+            }
+        });
+        return exact.or_else(|| assets.iter().find(|(name, _)| name.to_lowercase().ends_with(".dmg")));
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let appimage = assets.iter().find(|(name, _)| name.to_lowercase().ends_with(".appimage"));
+        let deb = assets.iter().find(|(name, _)| name.to_lowercase().ends_with(".deb"));
+        appimage.or(deb)
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -143,12 +188,14 @@ impl Core {
             .flatten()
             .filter_map(|a| Some((a["name"].as_str()?, a["browser_download_url"].as_str()?)))
             .collect();
-        let installer = assets.iter().find(|(name, _)| extname(name).eq_ignore_ascii_case(".exe"));
+        let installer = pick_asset(&assets);
         let mut sha256 = hash_in_notes(&notes);
         if let (None, Some((name, _))) = (&sha256, installer) {
-            let sums = assets.iter().find(|(n, u)| n.to_uppercase().starts_with("SHA256SUMS") && is_update_source(u));
-            if let Some((_, url)) = sums {
-                sha256 = self.fetch_text(url, 5).await.ok().and_then(|t| hash_in_sums(&t, name));
+            for (_, url) in assets.iter().filter(|(n, u)| n.to_uppercase().starts_with("SHA256SUMS") && is_update_source(u)) {
+                if let Some(found) = self.fetch_text(url, 5).await.ok().and_then(|t| hash_in_sums(&t, name)) {
+                    sha256 = Some(found);
+                    break;
+                }
             }
         }
         Ok(UpdateInfo {
@@ -178,22 +225,55 @@ impl Core {
         let result = async {
             let file = self.fetch_update(&info.download_url, info.sha256.as_deref().unwrap_or("")).await?;
             self.set_update(UpdateState::Installing);
-            // Sessiz kurulum; bitince uygulama yeniden açılır
-            let mut command = std::process::Command::new(&file);
-            command.args(["/S", "--force-run"]);
             #[cfg(windows)]
             {
+                // Sessiz kurulum; bitince uygulama yeniden açılır
+                let mut command = std::process::Command::new(&file);
+                command.args(["/S", "--force-run"]);
                 use std::os::windows::process::CommandExt;
                 command.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+                command.spawn().map_err(|e| format!("Installer could not be started: {}", io_text(&e)))?;
+                Ok::<bool, String>(true)
             }
-            command.spawn().map_err(|e| format!("Installer could not be started: {}", io_text(&e)))?;
-            Ok::<_, String>(())
+            #[cfg(target_os = "macos")]
+            {
+                std::process::Command::new("open")
+                    .arg(&file)
+                    .spawn()
+                    .map_err(|e| format!("Installer could not be opened: {}", io_text(&e)))?;
+                Ok::<bool, String>(false)
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                let is_appimage = file.to_string_lossy().to_lowercase().ends_with(".appimage");
+                if is_appimage {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Ok(meta) = std::fs::metadata(&file) {
+                        let mut perms = meta.permissions();
+                        perms.set_mode(0o755);
+                        let _ = std::fs::set_permissions(&file, perms);
+                    }
+                }
+                let target = if is_appimage {
+                    file.parent().unwrap_or(&file)
+                } else {
+                    file.as_path()
+                };
+                std::process::Command::new("xdg-open")
+                    .arg(target)
+                    .spawn()
+                    .map_err(|e| format!("Installer could not be opened: {}", io_text(&e)))?;
+                Ok::<bool, String>(false)
+            }
         }
         .await;
         match result {
-            Ok(()) => {
+            Ok(true) => {
                 tokio::time::sleep(Duration::from_millis(800)).await;
                 self.emit(AppEvent::QuitForUpdate);
+            }
+            Ok(false) => {
+                self.set_update(UpdateState::Idle);
             }
             Err(e) => {
                 log::error!("güncelleme: {e}");
@@ -211,8 +291,8 @@ impl Core {
         }
         let dir = self.store.data_dir.join("updates");
         std::fs::create_dir_all(&dir).map_err(|e| io_text(&e))?;
-        let name = safe_name(&filename_from_url(url), "DeepNodeSetup.exe");
-        let name = if extname(&name).eq_ignore_ascii_case(".exe") { name } else { "DeepNodeSetup.exe".into() };
+        let name = safe_name(&filename_from_url(url), FALLBACK_NAME);
+        let name = if is_supported_ext(&name) { name } else { FALLBACK_NAME.into() };
         let file = dir.join(name);
         let check = |file: PathBuf| {
             let sha256 = sha256.to_string();
@@ -226,7 +306,7 @@ impl Core {
             let _ = std::fs::remove_file(old.path());
         }
 
-        let part = file.with_extension("exe.part");
+        let part = crate::engine::with_suffix(&file, ".part");
         let timeout = Duration::from_secs(30);
         let headers = [("User-Agent".to_string(), format!("DeepNode/{}", crate::VERSION))].into();
         let (mut response, _) = self.http.request(&self.store, Method::GET, url, &headers, timeout).await?;
@@ -272,6 +352,27 @@ mod tests {
         let sums = format!("{}  Baska.exe\n{hash}  DeepNode Download Manager Setup 1.7.1.exe\n", "b".repeat(64));
         assert_eq!(hash_in_sums(&sums, "DeepNode.Download.Manager.Setup.1.7.1.exe").as_deref(), Some(hash.as_str()));
         assert_eq!(hash_in_sums(&sums, "Yok.exe"), None);
+        let cross_sums = format!(
+            "{hash}  DeepNode-Download-Manager-2.1.0-macos-arm64.dmg\n{}  DeepNode-Download-Manager-2.1.0-linux-x86_64.AppImage\n",
+            "c".repeat(64)
+        );
+        assert_eq!(
+            hash_in_sums(&cross_sums, "DeepNode-Download-Manager-2.1.0-macos-arm64.dmg").as_deref(),
+            Some(hash.as_str())
+        );
+        assert_eq!(
+            hash_in_notes(&format!("{hash}  DeepNode-Download-Manager-2.1.0-linux-x86_64.AppImage")).as_deref(),
+            Some(hash.as_str())
+        );
+        assert_eq!(
+            hash_in_notes(&format!("{hash}  DeepNode-Download-Manager-2.1.0-macos-arm64.dmg")).as_deref(),
+            Some(hash.as_str())
+        );
+        assert_eq!(
+            hash_in_notes(&format!("{hash}  deepnode-download-manager_2.1.0_amd64.deb")).as_deref(),
+            Some(hash.as_str())
+        );
+        assert!(pick_asset(&[("app.exe", "https://github.com/a/app.exe"), ("app.dmg", "https://github.com/a/app.dmg"), ("app.AppImage", "https://github.com/a/app.AppImage")]).is_some());
     }
 
     #[test]
